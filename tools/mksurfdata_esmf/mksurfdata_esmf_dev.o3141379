@@ -1,0 +1,104 @@
+/glade/u/home/yifanc17/.profile: line 4: /glade/p/cesm/tutorial/tutorial_profile_2023: No such file or directory
+The following modules were not unloaded:
+  (Use "module --force purge" to unload all):
+
+  1) cesmdev/1.0   2) ncarenv/24.12
+Binding for partial node usage using 2 of the 128 available CPUs. Affinity may not be optimal.
+ Attempting to initialize control settings .....
+Abort with message NetCDF: Invalid dimension ID or name in file /glade/derecho/scratch/csgteam/temp/spack/derecho/24.12/builds/spack-stage-parallelio-2.6.6-5oefk2r5g2vtjc6igyiallo5pe5q6zep/spack-src/src/clib/pio_nc.c at line 812
+Abort with message NetCDF: Invalid dimension ID or name in file /glade/derecho/scratch/csgteam/temp/spack/derecho/24.12/builds/spack-stage-parallelio-2.6.6-5oefk2r5g2vtjc6igyiallo5pe5q6zep/spack-src/src/clib/pio_nc.c at line 812
+Abort with message NetCDF: Invalid dimension ID or name in file /glade/derecho/scratch/csgteam/temp/spack/derecho/24.12/builds/spack-stage-parallelio-2.6.6-5oefk2r5g2vtjc6igyiallo5pe5q6zep/spack-src/src/clib/pio_nc.c at line 812
+Abort with message NetCDF: Invalid dimension ID or name in file /glade/derecho/scratch/csgteam/temp/spack/derecho/24.12/builds/spack-stage-parallelio-2.6.6-5oefk2r5g2vtjc6igyiallo5pe5q6zep/spack-src/src/clib/pio_nc.c at line 812
+Obtained 9 stack frames.
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(piodie+0x54) [0x1510bcf83334]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(check_netcdf2+0xc4) [0x1510bcf837a4]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(PIOc_inq_dimid+0x290) [0x1510bcf9cfc0]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpiof.so(pio_nf_mp_inq_dimid_id_+0x82) [0x1510bd1cdda2]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4b083b]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4bb102]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42ab8d]
+/lib64/libc.so.6(__libc_start_main+0xef) [0x1510b135029d]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42aaba]
+Abort with message NetCDF: Invalid dimension ID or name in file /glade/derecho/scratch/csgteam/temp/spack/derecho/24.12/builds/spack-stage-parallelio-2.6.6-5oefk2r5g2vtjc6igyiallo5pe5q6zep/spack-src/src/clib/pio_nc.c at line 812
+Obtained 9 stack frames.
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(piodie+0x54) [0x14ca72009334]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(check_netcdf2+0xc4) [0x14ca720097a4]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(PIOc_inq_dimid+0x290) [0x14ca72022fc0]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpiof.so(pio_nf_mp_inq_dimid_id_+0x82) [0x14ca72253da2]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4b083b]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4bb102]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42ab8d]
+/lib64/libc.so.6(__libc_start_main+0xef) [0x14ca663d629d]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42aaba]
+Obtained 9 stack frames.
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(piodie+0x54) [0x148c56c11334]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(check_netcdf2+0xc4) [0x148c56c117a4]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(PIOc_inq_dimid+0x290) [0x148c56c2afc0]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpiof.so(pio_nf_mp_inq_dimid_id_+0x82) [0x148c56e5bda2]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4b083b]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4bb102]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42ab8d]
+/lib64/libc.so.6(__libc_start_main+0xef) [0x148c4afde29d]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42aaba]
+MPICH ERROR [Rank 1] [job id e852ef65-3aff-45d3-af5a-470b6ff92115] [Tue Sep 16 14:13:14 2025] [dec0012] - Abort(-1) (rank 1 in comm 0): application called MPI_Abort(MPI_COMM_WORLD, -1) - process 1
+
+aborting job:
+application called MPI_Abort(MPI_COMM_WORLD, -1) - process 1
+Obtained 9 stack frames.
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(piodie+0x54) [0x1463ef55b334]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(check_netcdf2+0xc4) [0x1463ef55b7a4]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(PIOc_inq_dimid+0x290) [0x1463ef574fc0]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpiof.so(pio_nf_mp_inq_dimid_id_+0x82) [0x1463ef7a5da2]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4b083b]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4bb102]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42ab8d]
+/lib64/libc.so.6(__libc_start_main+0xef) [0x1463e392829d]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42aaba]
+MPICH ERROR [Rank 3] [job id e852ef65-3aff-45d3-af5a-470b6ff92115] [Tue Sep 16 14:13:14 2025] [dec0015] - Abort(-1) (rank 3 in comm 0): application called MPI_Abort(MPI_COMM_WORLD, -1) - process 3
+
+aborting job:
+application called MPI_Abort(MPI_COMM_WORLD, -1) - process 3
+Abort with message NetCDF: Invalid dimension ID or name in file /glade/derecho/scratch/csgteam/temp/spack/derecho/24.12/builds/spack-stage-parallelio-2.6.6-5oefk2r5g2vtjc6igyiallo5pe5q6zep/spack-src/src/clib/pio_nc.c at line 812
+PIO2 pio_file.c retry NETCDF
+MPICH ERROR [Rank 2] [job id e852ef65-3aff-45d3-af5a-470b6ff92115] [Tue Sep 16 14:13:14 2025] [dec0015] - Abort(-1) (rank 2 in comm 0): application called MPI_Abort(MPI_COMM_WORLD, -1) - process 2
+
+aborting job:
+application called MPI_Abort(MPI_COMM_WORLD, -1) - process 2
+MPICH ERROR [Rank 0] [job id e852ef65-3aff-45d3-af5a-470b6ff92115] [Tue Sep 16 14:13:14 2025] [dec0012] - Abort(-1) (rank 0 in comm 0): application called MPI_Abort(MPI_COMM_WORLD, -1) - process 0
+
+aborting job:
+application called MPI_Abort(MPI_COMM_WORLD, -1) - process 0
+Obtained 9 stack frames.
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(piodie+0x54) [0x149af02a8334]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(check_netcdf2+0xc4) [0x149af02a87a4]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(PIOc_inq_dimid+0x290) [0x149af02c1fc0]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpiof.so(pio_nf_mp_inq_dimid_id_+0x82) [0x149af04f2da2]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4b083b]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4bb102]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42ab8d]
+/lib64/libc.so.6(__libc_start_main+0xef) [0x149ae467529d]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42aaba]
+MPICH ERROR [Rank 4] [job id e852ef65-3aff-45d3-af5a-470b6ff92115] [Tue Sep 16 14:13:14 2025] [dec0016] - Abort(-1) (rank 4 in comm 0): application called MPI_Abort(MPI_COMM_WORLD, -1) - process 4
+Obtained 9 stack frames.
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(piodie+0x54) [0x154cffe12334]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(check_netcdf2+0xc4) [0x154cffe127a4]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpioc.so(PIOc_inq_dimid+0x290) [0x154cffe2bfc0]
+/glade/u/apps/derecho/24.12/spack/opt/spack/parallelio/2.6.6/cray-mpich/8.1.29/oneapi/2024.2.1/5oef/lib/libpiof.so(pio_nf_mp_inq_dimid_id_+0x82) [0x154d0005cda2]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4b083b]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x4bb102]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42ab8d]
+/lib64/libc.so.6(__libc_start_main+0xef) [0x154cf41df29d]
+/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/tool_bld/mksurfdata() [0x42aaba]
+MPICH ERROR [Rank 5] [job id e852ef65-3aff-45d3-af5a-470b6ff92115] [Tue Sep 16 14:13:14 2025] [dec0016] - Abort(-1) (rank 5 in comm 0): application called MPI_Abort(MPI_COMM_WORLD, -1) - process 5
+
+aborting job:
+application called MPI_Abort(MPI_COMM_WORLD, -1) - process 5
+
+aborting job:
+application called MPI_Abort(MPI_COMM_WORLD, -1) - process 4
+dec0012.hsn.de.hpc.ucar.edu: rank 1 exited with code 255
+
+real	0m2.152s
+user	0m0.045s
+sys	0m0.093s
+Successfully ran resolution

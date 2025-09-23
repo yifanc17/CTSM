@@ -178,6 +178,18 @@ def get_parser():
         dest="inlandwet",
         default=False,
     )
+    # -----[YC DEV]------
+    parser.add_argument(
+        "--use-continuous-ucp",
+        help="""
+            Flag for using continuous UCPs.
+            [default: %(default)s]
+            """,
+        action="store_true",
+        dest="use_continuous_ucp",
+        default=False,
+    )
+    # -----[YC DEV]------
     parser.add_argument(
         "--glc",
         help="""
@@ -253,6 +265,9 @@ def main():
     nocrop_flag = args.crop_flag
     nosurfdata_flag = args.surfdata_flag
     inlandwet = args.inlandwet
+    # -----[YC DEV]------
+    use_continuous_ucp = args.use_continuous_ucp
+    # -----[YC DEV]------
     glc_flag = args.glc_flag
     potveg = args.potveg_flag
     glc_nec = args.glc_nec
@@ -381,7 +396,7 @@ def main():
             landuse_fname=landuse_fname,
             mksrf_ftopostats_override=mksrf_ftopostats_override,
             nlfile=nlfile,
-            must_run_download_input_data=must_run_download_input_data,
+            must_run_download_input_data=must_run_download_input_data
         )
 
         # -------------------
@@ -390,6 +405,9 @@ def main():
         write_nml_outdata(
             nosurfdata_flag=nosurfdata_flag,
             inlandwet=inlandwet,
+            # -----[YC DEV]------
+            use_continuous_ucp=use_continuous_ucp,
+            # -----[YC DEV]------
             glc_flag=glc_flag,
             hostname=hostname,
             logname=logname,
@@ -544,6 +562,9 @@ def write_nml_outdata(
     *,
     nosurfdata_flag,
     inlandwet,
+    # -----[YC DEV]------
+    use_continuous_ucp,
+    # -----[YC DEV]------
     glc_flag,
     hostname,
     logname,
@@ -570,6 +591,9 @@ def write_nml_outdata(
     # -------------------
     # output data logicals
     # -------------------
+    # -----[YC DEV]------
+    nlfile.write(f"  use_continuous_ucp = .{str(use_continuous_ucp).lower()}. \n")
+    # -----[YC DEV]------
     nlfile.write(f"  numpft = {num_pft} \n")
     nlfile.write(f"  no_inlandwet = .{str(not inlandwet).lower()}. \n")
     nlfile.write(f"  outnc_3dglc = .{str(glc_flag).lower()}. \n")
@@ -590,7 +614,7 @@ def write_nml_rawinput(
     landuse_fname,
     mksrf_ftopostats_override,
     nlfile,
-    must_run_download_input_data,
+    must_run_download_input_data
 ):
     """
     Write output namelist file: raw input data
@@ -622,6 +646,10 @@ def write_nml_rawinput(
         mksrf_fhrvtyp_mesh = rawdata_files["mksrf_fvegtyp_mesh"]
         mksrf_fpctlak = rawdata_files["mksrf_fvegtyp_lake"]
         mksrf_furban = rawdata_files["mksrf_fvegtyp_urban"]
+        # -----[YC DEV]------
+        mksrf_furban_cont_ucp = rawdata_files['mksrf_furban_cont_ucp']
+        mksrf_furban_cont_ucp_mesh = rawdata_files['mksrf_furban_cont_ucp_mesh']
+        # -----[YC DEV]------
     else:
         mksrf_fvegtyp = rawdata_files["mksrf_fvegtyp_ssp"]
         mksrf_fvegtyp_mesh = rawdata_files["mksrf_fvegtyp_ssp_mesh"]
@@ -659,7 +687,10 @@ def write_nml_rawinput(
     nlfile.write(f"  mksrf_fhrvtyp_mesh = '{mksrf_fhrvtyp_mesh}' \n")
     nlfile.write(f"  mksrf_fpctlak = '{mksrf_fpctlak}' \n")
     nlfile.write(f"  mksrf_furban = '{mksrf_furban}' \n")
-
+    # -----[YC DEV]------
+    nlfile.write(f"  mksrf_furban_cont_ucp = '{mksrf_furban_cont_ucp}' \n")
+    nlfile.write(f"  mksrf_furban_cont_ucp_mesh = '{mksrf_furban_cont_ucp_mesh}' \n")
+    # -----[YC DEV]------
     nlfile.write(f"  mksrf_fdynuse = '{landuse_fname} ' \n")
     return must_run_download_input_data
 

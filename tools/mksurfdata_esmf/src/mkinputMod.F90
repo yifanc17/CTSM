@@ -81,6 +81,12 @@ module mkinputMod
   character(CX) , public    :: mksrf_furban                 = ' ' ! urban data file name
   character(CX) , public    :: mksrf_furban_mesh            = ' ' ! urban mesh file name
 
+  !=======================[YC DEV]=======================
+  logical       , public    :: use_continuous_ucp           = .false.    ! opt-in continuous UCPs
+  character(CX) , public    :: mksrf_furban_cont_ucp        = ' ' ! continuous UCPs input file name
+  character(CX) , public    :: mksrf_furban_cont_ucp_mesh   = ' ' ! continuous UCPs input mesh file name
+  !=======================[YC DEV]=======================
+
   character(CX) , public    :: mksrf_fglacier               = ' ' ! glacier data file name
   character(CX) , public    :: mksrf_fglacier_mesh          = ' ' ! glacier mesh file name
 
@@ -164,6 +170,11 @@ contains
          mksrf_fmax_mesh,           &
          mksrf_furban,              &
          mksrf_furban_mesh,         &
+         !=======================[YC DEV]=======================
+         use_continuous_ucp,        &
+         mksrf_furban_cont_ucp,     &
+         mksrf_furban_cont_ucp_mesh,&
+         !=======================[YC DEV]=======================
          mksrf_flai,                &
          mksrf_flai_mesh,           &
          mksrf_fdynuse,             &
@@ -281,6 +292,12 @@ contains
     call mpi_bcast (mksrf_furban, len(mksrf_furban), MPI_CHARACTER, 0, mpicom, ier)
     call mpi_bcast (mksrf_furban_mesh, len(mksrf_furban_mesh), MPI_CHARACTER, 0, mpicom, ier)
 
+   !=======================[YC DEV]=======================
+    call mpi_bcast (use_continuous_ucp, 1, MPI_LOGICAL, 0, mpicom, ier)
+    call mpi_bcast (mksrf_furban_cont_ucp, len(mksrf_furban_cont_ucp), MPI_CHARACTER, 0, mpicom, ier)
+    call mpi_bcast (mksrf_furban_cont_ucp_mesh, len(mksrf_furban_cont_ucp_mesh), MPI_CHARACTER, 0, mpicom, ier)
+   !=======================[YC DEV]=======================
+
     call mpi_bcast (mksrf_furbtopo, len(mksrf_furbtopo), MPI_CHARACTER, 0, mpicom, ier)
     call mpi_bcast (mksrf_furbtopo_mesh, len(mksrf_furbtopo_mesh), MPI_CHARACTER, 0, mpicom, ier)
 
@@ -361,6 +378,21 @@ contains
        outnc_1d = .false.
        outnc_dims = 2
     end if
+   !=======================[YC DEV]=======================
+   if (use_continuous_ucp) then
+      if (trim(mksrf_furban_cont_ucp) == ' ') then
+        call shr_sys_abort('use_continuous_ucp=.true. but mksrf_furban_cont_ucp is empty')
+      end if
+      if (trim(mksrf_furban_cont_ucp_mesh) == ' ') then
+        call shr_sys_abort('use_continuous_ucp=.true. but mksrf_furban_cont_ucp_mesh is empty')
+      end if
+      ! Redirect canonical urban inputs so downstream code uses the continuous set.
+      mksrf_furban = trim(mksrf_furban_cont_ucp)
+      if (trim(mksrf_furban_cont_ucp_mesh) /= ' ') then
+         mksrf_furban_mesh = trim(mksrf_furban_cont_ucp_mesh)
+      end if
+   end if
+   !=======================[YC DEV]=======================
 
   end subroutine check_namelist_input
 
@@ -424,6 +456,12 @@ contains
        write(ndiag,*)
        write(ndiag,'(a)')' urban from:                 '//trim(mksrf_furban)
        write(ndiag,'(a)')' mesh for urban              '//trim(mksrf_furban_mesh)
+       !=======================[YC DEV]=======================
+       if (use_continuous_ucp) then
+         write(ndiag,'(a)')' continuous urban UCPs from: '//trim(mksrf_furban_cont_ucp)
+         write(ndiag,'(a)')' continuous urban UCPs mesh from: '//trim(mksrf_furban_cont_ucp_mesh)
+       end if
+       !=======================[YC DEV]=======================
        write(ndiag,*)
        write(ndiag,'(a)')' urban topography from:      '//trim(mksrf_furbtopo)
        write(ndiag,'(a)')' mesh for urban topography   '//trim(mksrf_furbtopo_mesh)
