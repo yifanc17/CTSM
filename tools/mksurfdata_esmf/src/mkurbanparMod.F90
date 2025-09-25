@@ -71,15 +71,16 @@ contains
 	 integer           :: rcode
 	 character(len=*), parameter :: subname = 'mkurbanInit'
 	 !-----------------------------------------------------------------------
-   rcode = pio_openfile(pio_iosystem, pioid, pio_iotype, trim(datafname), pio_nowrite)
+   
    !=======================[YC DEV]=======================	
-	 if (use_continuous_ucp) then
+   if (use_continuous_ucp) then
      ! manually set numurbl, nlevurb, nregions
      numurbl = 3
      nlevurb = 10
-     nregions = 33
+     nregions = 1
    !=======================[YC DEV]=======================
    else	
+	 rcode = pio_openfile(pio_iosystem, pioid, pio_iotype, trim(datafname), pio_nowrite)
      ! Set numurbl, nlevurb and nregions
      rcode = pio_inq_dimid(pioid, 'density_class', dimid)
      rcode = pio_inq_dimlen(pioid, dimid, numurbl)
@@ -204,58 +205,87 @@ contains
 	 ! - levels are the outermost dimension in pio reads
 	 ! - levels are the innermost dimension for esmf fields
 	 ! Input data is read into (ns_i,numurbl) array and then transferred to data_i(numurbl,ns_i)
-	 allocate(data_i(numurbl,ns_i),stat=ier)
-	 if (ier/=0) call shr_sys_abort()
-	 allocate(data_o(numurbl,ns_o),stat=ier)
-	 if (ier/=0) call shr_sys_abort()
-	 call mkpio_get_rawdata(pioid, 'PCT_URBAN', mesh_i, data_i, rc=rc)
+   !=======================[YC DEV]=======================
+   if (.not. use_continuous_ucp) then
+    allocate(data_i(numurbl,ns_i),stat=ier)
+    if (ier/=0) call shr_sys_abort()
+    allocate(data_o(numurbl,ns_o),stat=ier)
+    if (ier/=0) call shr_sys_abort()
+    call mkpio_get_rawdata(pioid, 'PCT_URBAN', mesh_i, data_i, rc=rc)
+   else
+    allocate(data_i(ns_i,1),stat=ier)
+    if (ier/=0) call shr_sys_abort()
+    allocate(data_o(ns_o,1),stat=ier)
+    if (ier/=0) call shr_sys_abort()
+    call mkpio_get_rawdata(pioid, 'PCT_URBAN', mesh_i, data_i(:,1), rc=rc)
+   end if
+   !=======================[YC DEV]=======================
 	 if (chkerr(rc,__LINE__,u_FILE_u)) return
 	 call ESMF_VMLogMemInfo("After mkpio_getrawdata in "//trim(subname))
 
 	 ! Regrid input data to model resolution
 	 !
 	 ! Use a nonorm mapper because we're mapping a field expressed as % of the grid cell area
-	 call regrid_rawdata(mesh_i, mesh_o, routehandle_mkurban_nonorm, data_i, data_o, 1, numurbl, rc)
-	 if (ChkErr(rc,__LINE__,u_FILE_u)) return
-	 call ESMF_VMLogMemInfo("After regrid_data for in "//trim(subname))
+   !=======================[YC DEV]=======================
+   if (.not. use_continuous_ucp) then
+	  call regrid_rawdata(mesh_i, mesh_o, routehandle_mkurban_nonorm, data_i, data_o, 1, numurbl, rc)
+   else
+    ! PCT_URBAN now is 1d not 2d
+    call regrid_rawdata(mesh_i, mesh_o, routehandle_mkurban_nonorm, data_i(:,1), data_o(:,1), rc)
+   end if
+   !=======================[YC DEV]=======================
+   if (ChkErr(rc,__LINE__,u_FILE_u)) return
+   call ESMF_VMLogMemInfo("After regrid_data for in "//trim(subname))
 
 	 ! Now Determine total % urban
 	 ! urbn_classes_gcell_o is % urban  of total grid cell area for each density class
-	 allocate(urban_classes_gcell_o(ns_o, numurbl), stat=ier)
-	 if (ier/=0) call shr_sys_abort()
-	 do l = 1,numurbl
-		 do no = 1,ns_o
-			 urban_classes_gcell_o(no,l) = data_o(l,no)
-		 end do
-	 end do
-	 do no = 1, ns_o
-		 pcturb_o(no) = sum(urban_classes_gcell_o(no,:))
-	 end do
-	 ! Check for conservation
-	 do no = 1, ns_o
-		 if ((pcturb_o(no)) > 100.000001_r8) then
-			 write (6,'(a,d13.5,a,i8)') trim(subname)//' error: percent urban = ',pcturb_o(no), &
-					' greater than 100.000001 for no = ',no
-			 call shr_sys_abort()
-		 end if
-	 enddo
+   !=======================[YC DEV]=======================
+   
+   allocate(urban_classes_gcell_o(ns_o, numurbl), stat=ier)
+   if (ier/=0) call shr_sys_abort()
+   if (.not. use_continuous_ucp) then
+    do l = 1,numurbl
+      do no = 1,ns_o
+        urban_classes_gcell_o(no,l) = data_o(l,no)
+      end do
+    end do
+    do no = 1, ns_o
+      pcturb_o(no) = sum(urban_classes_gcell_o(no,:))
+    end do
+   else
+    pcturb_o = data_o(:,1)
+    ! still needs to assign to urban_classes_gcell_o in case there is FillVal
+    urban_classes_gcell_o(:,:)          = 0.0_r8
+    urban_classes_gcell_o(:, numurbl)   = pcturb_o(:)
+   end if
+  ! Check for conservation
+  do no = 1, ns_o
+    if ((pcturb_o(no)) > 100.000001_r8) then
+      write (6,'(a,d13.5,a,i8)') trim(subname)//' error: percent urban = ',pcturb_o(no), &
+          ' greater than 100.000001 for no = ',no
+      call shr_sys_abort()
+    end if
+  enddo 
 
-	 ! Determine urban_classes_o
-	 ! Make percent urban on output grid, given percent urban on input grid
-	 ! Determine pcturb_o on ouput grid:
-	 call normalize_urbn_by_tot(urban_classes_gcell_o, pcturb_o, urban_classes_o)
-	 call ESMF_LogWrite("After normalize_urbn", ESMF_LOGMSG_INFO)
+   !=======================[YC DEV]=======================
+  
+	! Determine urban_classes_o
+	! Make percent urban on output grid, given percent urban on input grid
+	! Determine pcturb_o on ouput grid:
 
-	 ! Handle special cases
-	 ! Note that, for all these adjustments of total urban %, we do not change the breakdown
-	 ! into the different urban classes. In particular: when pcturb_o is set to 0 for a point,
-	 ! the breakdown into the different urban classes is maintained as it was before.
-	 ! Set points to 0% if they fall below a given threshold
-	 do no = 1, ns_o
-		 if (pcturb_o(no) < MIN_DENS) then
-			 pcturb_o(no) = 0._r8
-		 end if
-	 end do
+  call normalize_urbn_by_tot(urban_classes_gcell_o, pcturb_o, urban_classes_o)
+  call ESMF_LogWrite("After normalize_urbn", ESMF_LOGMSG_INFO)
+
+  ! Handle special cases
+  ! Note that, for all these adjustments of total urban %, we do not change the breakdown
+  ! into the different urban classes. In particular: when pcturb_o is set to 0 for a point,
+  ! the breakdown into the different urban classes is maintained as it was before.
+  ! Set points to 0% if they fall below a given threshold
+  do no = 1, ns_o
+    if (pcturb_o(no) < MIN_DENS) then
+    pcturb_o(no) = 0._r8
+    end if
+  end do
 
 	 ! Print diagnostics
 	 ! TODO: call to mkurban_pct_diagnostics has to be rewritten
@@ -271,91 +301,99 @@ contains
 		 write (ndiag,'(a)') 'Successfully made %urban'
 	 end if
 
-	 ! ------------------------------------------------------
-	 ! Read in region field
-	 ! ------------------------------------------------------
+   !=======================[YC DEV]=======================
+   if (use_continuous_ucp) then
+    if (root_task) write(ndiag,*) 'YC: continuous mode -> skipping urban region detection'
+   else
+   !=======================[YC DEV]=======================
+    ! ------------------------------------------------------
+    ! Read in region field
+    ! ------------------------------------------------------
 
-	 if (root_task) then
-		 write(ndiag,*)
-		 write(ndiag,'(1x,80a1)') ('=',k=1,80)
-		 write(ndiag,*)
-		 write(ndiag,'(a)') 'Attempting to make urban region .....'
-		 write(ndiag,'(a)') ' Input file is '//trim(file_data_i)
-	 end if
+    if (root_task) then
+      write(ndiag,*)
+      write(ndiag,'(1x,80a1)') ('=',k=1,80)
+      write(ndiag,*)
+      write(ndiag,'(a)') 'Attempting to make urban region .....'
+      write(ndiag,'(a)') ' Input file is '//trim(file_data_i)
+    end if
 
-	 ! Read in region_i
-	 allocate(region_i(ns_i), stat=ier)
-	 if (ier/=0) call shr_sys_abort()
-	 call mkpio_get_rawdata(pioid, 'REGION_ID', mesh_i, region_i, rc=rc)
-	 if (chkerr(rc,__LINE__,u_FILE_u)) return
-	 call ESMF_LogWrite("After reading in region_id in "//trim(subname), ESMF_LOGMSG_INFO)
-	 max_regions = nregions
-	 if (root_task) then
-		 write(ndiag,'(a,i8)')" max urban regions = ",max_regions
-	 end if
+    ! Read in region_i
+    allocate(region_i(ns_i), stat=ier)
+    if (ier/=0) call shr_sys_abort()
+    call mkpio_get_rawdata(pioid, 'REGION_ID', mesh_i, region_i, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    call ESMF_LogWrite("After reading in region_id in "//trim(subname), ESMF_LOGMSG_INFO)
+    max_regions = nregions
+    if (root_task) then
+      write(ndiag,'(a,i8)')" max urban regions = ",max_regions
+    end if
 
-	 ! Create a multi-dimensional array (data_i) where each ungridded dimension corresponds to a 2d field
-	 ! where there is a 1 for every gridcell that has region_i equal to a given region
-	 if (allocated(data_i)) deallocate(data_i)
-	 allocate(data_i(max_regions, ns_i), stat=ier)
-	 if (ier/=0) call shr_sys_abort('error allocating data_i(max_regions, ns_i)')
-	 data_i(:,:) = 0._r8
-	 do l = 1,max_regions
-		 do ni = 1,ns_i
-			 if (region_i(ni) == l) then
-				 data_i(l,ni) = 1._r8 * frac_i(ni)
-			 end if
-		 end do
-	 end do
-	 deallocate(frac_i)
+    ! Create a multi-dimensional array (data_i) where each ungridded dimension corresponds to a 2d field
+    ! where there is a 1 for every gridcell that has region_i equal to a given region
+    if (allocated(data_i)) deallocate(data_i)
+    allocate(data_i(max_regions, ns_i), stat=ier)
+    if (ier/=0) call shr_sys_abort('error allocating data_i(max_regions, ns_i)')
+    data_i(:,:) = 0._r8
+    do l = 1,max_regions
+      do ni = 1,ns_i
+        if (region_i(ni) == l) then
+          data_i(l,ni) = 1._r8 * frac_i(ni)
+        end if
+      end do
+    end do
+    deallocate(frac_i)
 
-	 ! Regrid data_i to data_o
-	 if (allocated(data_o)) deallocate(data_o)
-	 allocate(data_o(max_regions, ns_o), stat=ier)
-	 if (ier/=0) call shr_sys_abort('error allocating data_i(max_regions, ns_o)')
-	 ! This regridding could be done either with or without fracarea normalization,
-	 ! because we just use it to find a dominant value. We use nonorm because we already
-	 ! have a nonorm mapper for the sake of PCTURB and this way we don't need to make a
-	 ! separate mapper with fracarea normalization.
-	 call regrid_rawdata(mesh_i, mesh_o, routehandle_mkurban_nonorm, data_i, data_o, 1, nregions, rc)
-	 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    ! Regrid data_i to data_o
+    if (allocated(data_o)) deallocate(data_o)
+    allocate(data_o(max_regions, ns_o), stat=ier)
+    if (ier/=0) call shr_sys_abort('error allocating data_i(max_regions, ns_o)')
+    ! This regridding could be done either with or without fracarea normalization,
+    ! because we just use it to find a dominant value. We use nonorm because we already
+    ! have a nonorm mapper for the sake of PCTURB and this way we don't need to make a
+    ! separate mapper with fracarea normalization.
+    call regrid_rawdata(mesh_i, mesh_o, routehandle_mkurban_nonorm, data_i, data_o, 1, nregions, rc)
+    if (ChkErr(rc,__LINE__,u_FILE_u)) return
 
-	 ! Now find dominant region in each output gridcell - this is identical to the maximum index
-	 region_o(:) = 0
-	 do no = 1,ns_o
-		 max_index = maxloc(data_o(:,no))
-		 if (data_o(max_index(1),no) > 0._r8) then
-			 region_o(no) = max_index(1)
-		 end if
-	 end do
+    ! Now find dominant region in each output gridcell - this is identical to the maximum index
+    region_o(:) = 0
+    do no = 1,ns_o
+      max_index = maxloc(data_o(:,no))
+      if (data_o(max_index(1),no) > 0._r8) then
+        region_o(no) = max_index(1)
+      end if
+    end do
 
-	 if (root_task) then
-		 write (ndiag,'(a)') 'Successfully made urban region'
-		 write (ndiag,*)
-	 end if
+    if (root_task) then
+      write (ndiag,'(a)') 'Successfully made urban region'
+      write (ndiag,*)
+    end if
 
-	 ! Output diagnostics
-	 call output_diagnostics_index(mesh_i, mesh_o, mask_i, frac_o_mkurban_nonorm, &
-			1, max_regions, region_i, region_o, 'urban region', ndiag, rc)
-	 if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    ! Output diagnostics
+    call output_diagnostics_index(mesh_i, mesh_o, mask_i, frac_o_mkurban_nonorm, &
+        1, max_regions, region_i, region_o, 'urban region', ndiag, rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
 
+   end if
+    !=======================[YC DEV]=======================
+    if (allocated(frac_i)) deallocate(frac_i)
+	!=======================[YC DEV]=======================
+    ! Close the file
+    call pio_closefile(pioid)
 
-	 ! Close the file
-	 call pio_closefile(pioid)
-
-	 ! Deallocate dynamic memory & other clean up
-	 ! TODO: determine what to deallocate
-	 ! deallocate (urban_classes_gcell_i, urban_classes_gcell_o, region_i)
-	 if (mksrf_fdynuse == ' ') then  ! ...else we will reuse it
-		 deallocate(frac_o_mkurban_nonorm)
-		 call ESMF_VMLogMemInfo("Before destroy operation in "//trim(subname))
-		 call ESMF_RouteHandleDestroy(routehandle_mkurban_nonorm, nogarbage = .true., rc=rc)
-		 if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
-	 end if
-	 call ESMF_MeshDestroy(mesh_i, nogarbage = .true., rc=rc)
-	 if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
-	 call ESMF_VMLogMemInfo("after destroy operation in "//trim(subname))
-
+    ! Deallocate dynamic memory & other clean up
+    ! TODO: determine what to deallocate
+    ! deallocate (urban_classes_gcell_i, urban_classes_gcell_o, region_i)
+    if (mksrf_fdynuse == ' ') then  ! ...else we will reuse it
+      deallocate(frac_o_mkurban_nonorm)
+      call ESMF_VMLogMemInfo("Before destroy operation in "//trim(subname))
+      call ESMF_RouteHandleDestroy(routehandle_mkurban_nonorm, nogarbage = .true., rc=rc)
+      if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    end if
+    call ESMF_MeshDestroy(mesh_i, nogarbage = .true., rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    call ESMF_VMLogMemInfo("after destroy operation in "//trim(subname))
+  
   end subroutine mkurban
 
   !===============================================================
@@ -493,6 +531,11 @@ contains
 	 integer               :: ier, rcode, rc       ! error status
 	 character(len=cs)     :: varname              ! variable name
 	 integer               :: xtype                ! external type
+   !=======================[YC DEV]=======================
+   real(r8), allocatable :: base2d(:,:)          ! (ns_o, numurbl)
+   real(r8), allocatable :: base3d(:,:,:)        ! (ns_o, numurbl, nlevurb)
+   !=======================[YC DEV]=======================
+		
 
 	 ! information on extra dimensions for lookup tables greater than 2-d:
 	 type(dim_slice_type), allocatable :: extra_dims(:)
@@ -573,12 +616,20 @@ contains
 		 write (ndiag,'(a)') 'Opening input urban parameter file: '//trim(datfname_i)
 	 end if
 	 rcode = pio_openfile(pio_iosystem, pioid_i, pio_iotype, trim(datfname_i), pio_nowrite)
-	 rcode = pio_inq_dimid(pioid_i, 'nlevurb', dimid)
-	 rcode = pio_inq_dimlen(pioid_i, dimid, nlevurb_i)
-	 rcode = pio_inq_dimid(pioid_i, 'numsolar', dimid)
-	 rcode = pio_inq_dimlen(pioid_i, dimid, numsolar_i)
-	 rcode = pio_inq_dimid(pioid_i, 'numrad', dimid)
-	 rcode = pio_inq_dimlen(pioid_i, dimid, numrad_i)
+	 !=======================[YC DEV]=======================
+	 if (use_continuous_ucp) then
+		nlevurb_i = nlevurb
+		numsolar_i = numsolar
+		numrad_i = numrad
+	 else
+		rcode = pio_inq_dimid(pioid_i, 'nlevurb', dimid)
+		rcode = pio_inq_dimlen(pioid_i, dimid, nlevurb_i)
+		rcode = pio_inq_dimid(pioid_i, 'numsolar', dimid)
+		rcode = pio_inq_dimlen(pioid_i, dimid, numsolar_i)
+		rcode = pio_inq_dimid(pioid_i, 'numrad', dimid)
+		rcode = pio_inq_dimlen(pioid_i, dimid, numrad_i)
+	 end if
+	 !=======================[YC DEV]=======================
 
 	 if (nlevurb_i /= nlevurb) then
 		 write(6,*)'MKURBANPAR: parameter nlevurb= ',nlevurb, &
@@ -619,8 +670,8 @@ contains
 		 !=======================[YC DEV]=======================
 		 if (use_continuous_ucp) then
 			 write(*,'(A)') 'YC DEBUG: CALL NEW CONT UCP SUBROUTINE'
-       call read_agg_2d_continuous_ucps(mksrf_furban_cont_ucp_mesh, mksrf_furban_cont_ucp, &
-			  mesh_o, params_scalar(p)%name, data_scalar_o, rc)
+       call read_agg_continuous_ucps(mksrf_furban_cont_ucp_mesh, mksrf_furban_cont_ucp, &
+			  mesh_o, params_scalar(p)%name, data2d_o=data_scalar_o, rc=rc)
 		 !=======================[YC DEV]=======================
 		 else
 			 ! get variable output (data_scalar_o)
@@ -659,25 +710,42 @@ contains
 	 extra_dims(1)%name = 'numrad'
 	 extra_dims(2)%name = 'numsolar'
 
+	 !=======================[YC DEV]=======================
 	 do p = 1, size(params_rad)
-		 ! Get variable output (data_rad_o)
-		 do m = 1,numsolar
-			 extra_dims(2)%val = m
-			 do n = 1,numrad
-				 extra_dims(1)%val = n
-         !=======================[YC DEV]=======================
-         if (use_continuous_ucp) then
-           write(*,'(A)') 'YC DEBUG: CALL NEW CONT UCP SUBROUTINE'
-           call read_agg_2d_continuous_ucps(mksrf_furban_cont_ucp_mesh, mksrf_furban_cont_ucp, &
-               mesh_o, params_scalar(p)%name, data_scalar_o, rc)
-         !=======================[YC DEV]=======================
-         else
-           call lookup_and_check_err(pioid_i, params_rad(p)%name, params_rad(p)%fill_val, &
-              params_rad(p)%check_invalid, urban_skip_abort_on_invalid_data_check, &
-              data_rad_o(:,:,n,m), n_extra_dims=2, extra_dims=extra_dims)
-         end if
-			 end do
-		 end do
+	 if (use_continuous_ucp) then
+      write(*,'(A)') 'YC DEBUG: CALL NEW CONT UCP SUBROUTINE'
+      if (allocated(base2d)) deallocate(base2d)
+      allocate(base2d(ns_o, numurbl), stat=ier); if (ier /= 0) call shr_sys_abort()
+
+      ! 1) compute the per-cell, per-class values ONCE for this variable
+      call read_agg_continuous_ucps( mksrf_furban_cont_ucp_mesh, mksrf_furban_cont_ucp, &
+          mesh_o, trim(params_rad(p)%name), data2d_o=base2d, rc=rc )
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+      ! 2) replicate across numrad and numsolar (values are constant across these dims)
+      if (numrad > 0 .and. numsolar > 0) then
+        do m = 1, numsolar
+          do n = 1, numrad
+            ! data_rad_o is (ns_o, numurbl, numrad, numsolar)
+            data_rad_o(:,:,n,m) = base2d
+          end do
+        end do
+      end if
+
+    deallocate(base2d)
+  else
+    !=======================[YC DEV]=======================
+	! Get variable output (data_rad_o)
+	do m = 1,numsolar
+		extra_dims(2)%val = m
+		do n = 1,numrad
+			extra_dims(1)%val = n
+			call lookup_and_check_err(pioid_i, params_rad(p)%name, params_rad(p)%fill_val, &
+				params_rad(p)%check_invalid, urban_skip_abort_on_invalid_data_check, &
+				data_rad_o(:,:,n,m), n_extra_dims=2, extra_dims=extra_dims)
+		end do
+	end do
+   end if
 
 		 ! Special handling of numsolar: rather than outputting variables with a numsolar
 		 ! dimension, we output separate variables for each value of numsolar
@@ -694,12 +762,11 @@ contains
 			 ! get io descriptor for variable output, write out variable and free memory for io descriptor
 			 call mkpio_iodesc_output(pioid_o, mesh_o, varname, pio_iodesc, rc)
 			 if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in generating an iodesc for '//&
-					trim(params_scalar(p)%name))
+					trim(params_rad(p)%name))
 			 rcode = pio_inq_varid(pioid_o, varname, pio_varid)
 			 call pio_write_darray(pioid_o, pio_varid, pio_iodesc, data_rad_o(:,:,:,m), rcode)
 			 call pio_freedecomp(pioid_o, pio_iodesc)
 		 end do
-
 	 end do
 
 	 deallocate(data_rad_o)
@@ -716,6 +783,19 @@ contains
 	 extra_dims(1)%name = 'nlevurb'
 
 	 do p = 1, size(params_levurb)
+   !=======================[YC DEV]=======================
+	 	if (use_continuous_ucp) then
+        write(*,'(A)') 'YC DEBUG: CALL NEW CONT UCP SUBROUTINE'
+        if (allocated(base3d)) deallocate(base3d)
+        allocate(base3d(ns_o, numurbl, nlevurb), stat=ier); if (ier /= 0) call shr_sys_abort()
+
+        ! 1) compute the per-cell, per-class values ONCE for this variable
+        call read_agg_continuous_ucps( mksrf_furban_cont_ucp_mesh, mksrf_furban_cont_ucp, &
+            mesh_o, trim(params_levurb(p)%name), data3d_o=base3d, rc=rc)
+        if (ChkErr(rc,__LINE__,u_FILE_u)) return
+        data_levurb_o = base3d
+        deallocate(base3d)
+	  else
 		 do n = 1,nlevurb
 			 extra_dims(1)%val = n
 			 call lookup_and_check_err(pioid_i, params_levurb(p)%name, params_levurb(p)%fill_val, &
@@ -723,6 +803,8 @@ contains
 					urban_skip_abort_on_invalid_data_check, data_levurb_o(:,:,n), &
 					n_extra_dims=1, extra_dims=extra_dims)
 		 end do
+    end if
+   !=======================[YC DEV]=======================
 
 		 ! get io descriptor for variable output, write out variable and free memory for io descriptor
 		 call mkpio_iodesc_output(pioid_o, mesh_o, params_levurb(p)%name, pio_iodesc, rc)
@@ -831,10 +913,14 @@ contains
 	 end subroutine lookup_and_check_err
 
 	 ! =================================[YC DEV]================================
-	 subroutine read_agg_2d_continuous_ucps(file_mesh_i, file_data_i, &
-      mesh_o, var_src, data_o, rc)
+	 subroutine read_agg_continuous_ucps(file_mesh_i, file_data_i, &
+      mesh_o, var_src, data2d_o, data3d_o, rc)
     !
     ! Read in and regrid a set of continuous urban canopy parameters from an input mesh to the output mesh.
+    ! NOTE: currently thermal parameters are aggregated as facet-level area-weighted averages.
+    ! This could introduce additional uncertainties and weaken the building material-thermal property linkage, 
+    ! but it is an inevitable consequence moving from categorical input to high-resolution spatially continuous
+    ! urban canopy parameters. For now we treat this method as interim until a better approach is implemented.
     !
     ! input variables
     character(len=*)   , intent(in)     :: file_mesh_i      ! input mesh file name
@@ -842,13 +928,15 @@ contains
     type(ESMF_Mesh)    , intent(in)     :: mesh_o           ! model mesh
     character(len=*)   , intent(in)     :: var_src          ! variable name in input file
     ! output variables
-    real(r8)           , intent(out)    :: data_o(:,:)      ! (ns_o, numurbl), each numurbl is assigned the same value
+    real(r8), optional , intent(out)    :: data2d_o(:,:)    ! (ns_o, numurbl), each numurbl is assigned the same value
+	  real(r8), optional , intent(out)    :: data3d_o(:,:,:)  ! (ns_o, numurbl, nlevurb), each numurbl is assigned the same value
     integer            , intent(out)    :: rc               ! error status
     ! local variables    
     type(file_desc_t)                   :: pioid
     type(ESMF_Mesh)                     :: mesh_i           ! input mesh (by default 0.05x0.05°)
-    integer                             :: ns_i, ns_o, k
+    integer                             :: ns_i,ns_o,k,c
     integer                             :: ier,rcode        ! error status
+    integer                             :: nd,varid,nlev
     character(len=:), allocatable       :: facet            ! 'FRAC'|'ROOF'|'IMPROAD'|'PERROAD'|'WALL' 
     type(ESMF_RouteHandle)              :: routehandle      ! norm (treat out of mask values as missing)
     real(r8), allocatable               :: frac_o(:)
@@ -857,22 +945,24 @@ contains
 	  real(r8), allocatable               :: canyon_hwr_i(:)  ! read in from input (ns_i)
     real(r8), allocatable               :: pct_urban_i(:)   ! read in from input (ns_i)
     real(r8), allocatable               :: lambda_w_i(:)    ! calculated from input (ns_i)
-    real(r8), allocatable               :: param_i(:)       ! input parameter needs to be aggregated (ns_i)
+    real(r8), allocatable               :: param2d_i(:)     ! 2D input parameter needs to be aggregated (ns_i) 
+    real(r8), allocatable               :: param3d_i(:,:)   ! 3D input parameter needs to be aggregated (nlevurb,ns_i) 
     real(r8), allocatable               :: weight_i(:)      ! weights (denominator) before aggregation (ns_i)
     real(r8), allocatable               :: weight_o(:)      ! weights (denominator) after aggregation(ns_o)
     real(r8), allocatable               :: numer_i(:)       ! numerator before aggregation (ns_i)
     real(r8), allocatable               :: numer_o(:)       ! numerator after aggregation (ns_o)
+    real(r8), allocatable               :: param_lev_i(:,:), numer_lev_i(:,:), numer_lev_o(:,:) ! for 3D input
+    real(r8), allocatable               :: level_o(:)       ! for 3D output
     character(len=*), parameter         :: subname = 'mkcontucp'
     !-----------------------------------------------------------------------
     rc = ESMF_SUCCESS
-    
-    if (root_task) then
-      write(ndiag,*)
-      write(ndiag,'(1x,80a1)') ('=',k=1,80)
-      write(ndiag,*)
-      write(ndiag,'(a)') 'Attempting to make continuous urban canopy parameters .....'
-      write(ndiag,'(a)') ' Input file is '//trim(file_data_i)
-    end if
+
+	if (root_task) then
+		 write(ndiag,*)
+		 write(ndiag,'(1x,80a1)') ('=',k=1,80)
+		 write(ndiag,*)
+		 write(ndiag,'(a)') 'Attempting to make continuous UCPs', var_src
+	end if
 
     ! Open input data file
     call ESMF_VMLogMemInfo("Before pio_openfile for "//trim(file_data_i))
@@ -902,7 +992,8 @@ contains
     if (ier/=0) call shr_sys_abort()
     call mkpio_get_rawdata(pioid, 'WTROAD_PERV', mesh_i, wtroad_perv_i, rc=rc)
     if (chkerr(rc,__LINE__,u_FILE_u)) return
-	  if (ier/=0) call shr_sys_abort()
+    allocate(canyon_hwr_i(ns_i), stat=ier)
+    if (ier/=0) call shr_sys_abort()
     call mkpio_get_rawdata(pioid, 'CANYON_HWR', mesh_i, canyon_hwr_i, rc=rc)
     if (chkerr(rc,__LINE__,u_FILE_u)) return
     allocate(pct_urban_i(ns_i), stat=ier)
@@ -919,9 +1010,20 @@ contains
         routehandle=routehandle, frac_o=frac_o, rc=rc)
     if (ChkErr(rc,__LINE__,u_FILE_u)) return
     call ESMF_VMLogMemInfo("After create routehandle in "//trim(subname))
-
-    allocate(param_i(ns_i), stat=ier)
-    call mkpio_get_rawdata(pioid, trim(var_src), mesh_i, param_i, rc=rc)
+    
+    ! Check on input var dims
+    rcode=pio_inq_varid(pioid, trim(var_src), varid)
+    rcode=pio_inq_varndims(pioid, varid, nd)
+    if (nd <= 2) then
+      allocate(param2d_i(ns_i), stat=ier)
+      call mkpio_get_rawdata(pioid, trim(var_src), mesh_i, param2d_i, rc=rc)
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    else
+      nlev = nlevurb
+      allocate(param_lev_i(nlev, ns_i), stat=ier); if (ier/=0) call shr_sys_abort('alloc param_lev_i')
+      call mkpio_get_rawdata(pioid, trim(var_src), mesh_i, param_lev_i, rc=rc)
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    end if
 
     !========================
     ! Inner aggregation routine for each parameter
@@ -950,37 +1052,76 @@ contains
     end select
 
     ! Calculate numerator
-    allocate(numer_i(ns_i))
-    numer_i=param_i * weight_i
-    
-    allocate(numer_o(ns_o))
-    allocate(weight_o(ns_o))
-    call regrid_rawdata(mesh_i, mesh_o, routehandle, numer_i, numer_o, rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
-    call regrid_rawdata(mesh_i, mesh_o, routehandle, weight_i, weight_o, rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    if (nd <= 2) then
+      allocate(numer_i(ns_i))
+      numer_i=param2d_i * weight_i
+      
+      allocate(numer_o(ns_o))
+      allocate(weight_o(ns_o))
+      call regrid_rawdata(mesh_i, mesh_o, routehandle, numer_i, numer_o, rc)
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
+      call regrid_rawdata(mesh_i, mesh_o, routehandle, weight_i, weight_o, rc)
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
 
-    ! Replicate for each density classes
-    do k =1, numurbl
-      data_o(:,k) = 0.0_r8
-      where (weight_o(:) > 0.0_r8)
-        data_o(:,k) = numer_o(:) / weight_o(:)
-      end where
-    end do
+      ! Replicate for each density classes
+      do k =1, numurbl
+        data2d_o(:,k) = 0.0_r8
+        where (weight_o(:) > 0.0_r8)
+          data2d_o(:,k) = numer_o(:) / weight_o(:)
+        end where
+      end do
+    else
+      allocate(numer_lev_i(nlev, ns_i), stat=ier); if (ier/=0) call shr_sys_abort()
+      do concurrent (k=1:nlev)
+        numer_lev_i(k,:)=param_lev_i(k,:)*weight_i(:)
+      end do
+
+      allocate(numer_lev_o(nlev, ns_o), stat=ier); if (ier/=0) call shr_sys_abort()
+      allocate(weight_o(ns_o), stat=ier); if (ier/=0) call shr_sys_abort()
+      call regrid_rawdata(mesh_i, mesh_o, routehandle, numer_lev_i, numer_lev_o, 1, nlev, rc)
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
+      call regrid_rawdata(mesh_i, mesh_o, routehandle, weight_i, weight_o, rc)
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+      allocate(level_o(ns_o), stat=ier); if (ier/=0) call shr_sys_abort()
+	    do k = 1, nlev
+        level_o = 0.0_r8
+        where (weight_o > 0.0_r8)
+          level_o = numer_lev_o(k,:) / weight_o(:)
+        end where
+        do c = 1, numurbl
+          data3d_o(:, c, k) = level_o(:)
+        end do
+      end do
+
+      deallocate(level_o)
+
+    end if
 
     call pio_closefile(pioid)
 
-    deallocate(frac_o, wtlunit_roof_i, wtroad_perv_i, canyon_hwr_i, pct_urban_i, lambda_w_i, param_i, weight_i, weight_o, numer_i, numer_o)
-    call ESMF_RouteHandleDestroy(routehandle, nogarbage = .true., rc=rc)
+    if (allocated(frac_o))           deallocate(frac_o)
+	if (allocated(wtlunit_roof_i))   deallocate(wtlunit_roof_i)
+	if (allocated(wtroad_perv_i))    deallocate(wtroad_perv_i)
+	if (allocated(canyon_hwr_i))     deallocate(canyon_hwr_i)
+	if (allocated(pct_urban_i))      deallocate(pct_urban_i)
+	if (allocated(param2d_i))          deallocate(param2d_i)
+	if (allocated(weight_i))         deallocate(weight_i)
+	if (allocated(weight_o))         deallocate(weight_o)
+	if (allocated(numer_i))          deallocate(numer_i)
+	if (allocated(numer_o))          deallocate(numer_o)
 
-    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+	call ESMF_RouteHandleDestroy(routehandle, nogarbage=.true., rc=rc)
+	if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+	call ESMF_MeshDestroy(mesh_i, nogarbage=.true., rc=rc)
+	if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
 
     if (root_task) then
-      write (ndiag,'(a)') 'Successfully made UCPs'
+      write (ndiag,'(a)') 'Successfully made UCPs', var_src
       write (ndiag,'(a)')
     end if
 
-   end subroutine read_agg_2d_continuous_ucps
+   end subroutine read_agg_continuous_ucps
   end subroutine mkurbanpar
   !=======================[YC DEV]=======================
 

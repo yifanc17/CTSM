@@ -109,7 +109,7 @@
   <!-- enable ingestion of continuous UCPs-->
   <mksrf_furban_cont_ucp>
     <entry>
-      <data_filename>/glade/derecho/scratch/yifanc17/Urban_input_dummy_vars_3minx3min.nc</data_filename> 
+      <data_filename>/glade/derecho/scratch/yifanc17/Urban_input_dummy_vars_3minx3min_wlandmask.nc</data_filename> 
       <mesh_filename>lnd/clm2/mappingdata/grids/UNSTRUCTgrid_3x3min_nomask_cdf5_c200129.nc</mesh_filename>
     </entry>
   </mksrf_furban_cont_ucp>
