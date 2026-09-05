@@ -107,7 +107,9 @@ Earlier full-scale component tests used ESMF 8.8.1, PIO 2.6.6 and 64 MPI ranks a
 Those results describe a tested configuration, not a universal resource recommendation.
 The output-backend experiment builds separately at `tools/mksurfdata_esmf/tool_bld/mksurfdata` inside its worktree.
 Output round trips passed on 64 ranks, including a live global Grid and synthetic source buffers.
-Thermal streaming passed small read/regrid comparisons; distributed thermal and full-production validation remain pending.
+Thermal streaming passed small read/regrid comparisons on four MPI ranks with both input backends.
+The `dev05/thermal-pipeline-test` branch adds real-input thermal regridding, CDF5 readback and memory checkpoints.
+Its small end-to-end fixture passed; global thermal and full-production validation remain pending.
 
 ### Evaluate the resulting dataset
 

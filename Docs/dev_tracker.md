@@ -175,13 +175,14 @@ The decomposition spans all levels of one variable, then gets freed before outpu
 | Reader lifecycle | Cached scalar reads and all-level reads after framed reads passed |
 | Regrid comparison | Streamed and all-level weighted outputs agree within `1e-10` on the small fixture |
 | Output regression | Existing scalar/integer/radiative/thermal backend round trips passed for both backends |
-| Distributed regression | Four-rank PBS launcher prepared; not submitted during implementation |
+| Distributed regression | PBS `7331464`: four ranks, one PIO task; both backends passed; exit 0 |
 | Full 1 km production | Pending; these component tests do not establish end-to-end success |
 
 The regression links production PIO and regridding helpers; it does not invoke the internal `mkurbanpar` aggregator directly.
 It exercises three synthetic weight fields, zero-weight cells, a coarser destination, and reused conservative routes.
 The [thermal log](/glade/derecho/scratch/yifanc17/tmp/dev05_final.wRoB5B/thermal.log) records the final singleton comparison.
 The [output log](/glade/derecho/scratch/yifanc17/tmp/dev05_final.wRoB5B/output.log) records the final backend regression.
+The [four-rank thermal log](/glade/work/yifanc17/code/CTSM_mksurfdata_dev_thermal_levels/tools/mksurfdata_esmf/grid_loading_test/test_PIOThermalLevels.o7331464) records the subsequent distributed pass.
 Independent review found no production blocker; corrected an unsupported-type path to reject input before changing frame state.
 
 Run from this worktree's `tools/mksurfdata_esmf/`:
@@ -197,6 +198,59 @@ qsub test_PIOThermalLevels.sh
 
 The launcher requests four MPI ranks and one PIO task; each submission preserves fixtures in private scratch.
 The new executable is `tool_bld/mksurfdata`; existing production launchers still need deliberate selection of this worktree.
+
+### DEV05/DEV06 real thermal pipeline test — 2026-09-05
+
+| Item | Implementation |
+|---|---|
+| Branch | `dev05/thermal-pipeline-test`, based on `8548af3ad`; no merge |
+| Worktree | `/glade/work/yifanc17/code/CTSM_mksurfdata_dev_thermal_pipeline` |
+| Scope | Standalone test, fixture and launcher; production source unchanged |
+| Driver | `grid_loading_test/test_PIOThermalPipeline.F90`, linked against production PIO and regridding helpers |
+| Input | Real uncompressed CDF5 thermal fields, matching SCRIP Grid and destination ESMF Mesh |
+| Aggregation | Six variables × ten streamed levels; existing roof, wall and impervious-road weights |
+| Regrid applications | Three cached denominators plus sixty level numerators: 63 total |
+| Output | Serial NetCDF backend, CDF5; Fortran dimensions `(lon,lat,numurbl,nlevurb)` |
+| Write lifecycle | Free source descriptor/vector before each variable write; use production output decomposition |
+| Readback | Sync, close, independently verify CDF5 format, reopen and compare every output value exactly |
+| Retained context | One Grid, route and five common source arrays remain live through close/readback |
+| Guards | Coordinate alignment, finite/range checks, destination coverage, existing-output protection |
+| Memory | Stage timings, rank RSS/high-water RSS, total rank RSS and maximum node-summed RSS |
+
+The driver mirrors thermal aggregation; it does not call the private `mkurbanpar` helper directly.
+It omits percentage, scalar, radiative and topography processing, including their previous allocation history.
+It diagnoses invalid input without repairing values or changing production masking semantics.
+Process RSS sums can double-count shared pages; sampled node totals do not establish the scheduler's exact peak memory.
+
+| Verification | Result |
+|---|---|
+| Build | Native production build and all three PIO test targets passed |
+| Small pipeline | All six variables, ten levels and three density classes passed write/readback |
+| Independent oracle | Identity-grid expected values passed; altered values and unwritten fill values failed |
+| Failure handling | Existing output remained unchanged; nonfinite thermal input stopped before regridding |
+| Regressions | Thermal-level comparisons and output-backend round trips passed for both backends |
+| Review correction | Disabled automatic masking in the Python oracle; reproduced and rejected its previous false pass |
+| Global execution | Launcher prepared; not submitted; full-resolution runtime and memory remain unknown |
+
+The [final smoke log](/glade/derecho/scratch/yifanc17/tmp/thermal_pipeline_final.T0Znle/smoke.log) records the complete small pipeline and independent oracle.
+Its [memory log](/glade/derecho/scratch/yifanc17/tmp/thermal_pipeline_local.EN4tC5/thermal_memory.log) records stage checkpoints.
+The earlier thermal-level test supplies coarsened-grid weighting comparisons; this identity fixture emphasizes layout and output lifecycle.
+
+```bash
+cd /glade/work/yifanc17/code/CTSM_mksurfdata_dev_thermal_pipeline/tools/mksurfdata_esmf/grid_loading_test
+qsub test_PIOThermalPipeline_USurf_1km.sh
+```
+
+The launcher requests eight nodes, eight MPI ranks/node, 200 GB/node and twelve hours on Derecho `main`.
+Each run preserves `thermal_pipeline.nc`, `thermal_memory.log` and PET logs in a new private scratch directory.
+The output contains thermal diagnostics, not a complete surfdata dataset.
+For an optional four-rank smoke run of this new driver:
+
+```bash
+qsub -v THERMAL_TEST_SMALL=1 -q develop \
+  -l select=1:ncpus=4:mpiprocs=4:mem=8GB \
+  -l walltime=00:15:00 test_PIOThermalPipeline_USurf_1km.sh
+```
 
 ### DEV06 — PIO output lifecycle and error propagation
 
