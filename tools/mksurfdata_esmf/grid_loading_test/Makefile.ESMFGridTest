@@ -1,5 +1,17 @@
 ESMFMKFILE ?= /glade/u/apps/derecho/24.12/spack/opt/spack/esmf/8.8.1/cray-mpich/8.1.29/oneapi/2024.2.1/oigq/lib/esmf.mk
 include $(ESMFMKFILE)
+.DEFAULT_GOAL := all
+
+# [YC DEV06 BEGIN] Link the backend test against production PIO helpers
+TOOL_BUILD ?= ../tool_bld
+OUTPUT_TEST_OBJECTS := $(addprefix $(TOOL_BUILD)/CMakeFiles/mksurfdata.dir/, \
+	mkpioMod.F90.o mkutilsMod.F90.o mkvarctl.F90.o shr_kind_mod.F90.o shr_sys_mod.F90.o)
+
+test_PIOOutputBackend: test_PIOOutputBackend.F90 $(OUTPUT_TEST_OBJECTS)
+	$(ESMF_F90COMPILER) $(ESMF_F90COMPILEOPTS) $(ESMF_F90COMPILEPATHS) -I$(TOOL_BUILD) $^ -o $@ \
+		$(ESMF_F90LINKOPTS) $(ESMF_F90ESMFLINKRPATHS) \
+		$(ESMF_F90ESMFLINKPATHS) -lpiof $(ESMF_F90ESMFLINKLIBS)
+# [YC DEV06 END]
 
 PROGRAMS := test_ESMFGrid_from_SCRIP test_ESMFGridToMesh_Regrid \
 	test_ESMFGridToMesh_PCTUrban test_ESMFSecondGridCreateLifecycle

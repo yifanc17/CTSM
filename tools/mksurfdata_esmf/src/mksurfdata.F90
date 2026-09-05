@@ -185,6 +185,9 @@ program mksurfdata
   type(io_desc_t)                 :: pio_iodesc
   integer                         :: petcount
   integer                         :: stride
+  ! [YC DEV06 BEGIN] Output backend independent of raw-data reads
+  integer                         :: output_iotype
+  ! [YC DEV06 END]
   type(ESMF_Mesh)                 :: mesh_model
   type(ESMF_Field)                :: field_model
   type(ESMF_LogKind_Flag)         :: logkindflag
@@ -300,6 +303,10 @@ program mksurfdata
   call mpi_bcast(pio_iotype, 1, MPI_INTEGER, 0, mpicom, ier)
 
   pio_ioformat = PIO_64BIT_DATA
+  ! [YC DEV06 BEGIN] Use serial CDF5 output for the continuous-mode experiment
+  output_iotype = pio_iotype
+  if (use_continuous_ucp) output_iotype = PIO_IOTYPE_NETCDF
+  ! [YC DEV06 END]
 
   call ESMF_LogWrite("finished initializing PIO", ESMF_LOGMSG_INFO)
 
@@ -363,7 +370,10 @@ program mksurfdata
      call ESMF_LogWrite("mkfile...")
      ! Open file
      ! TODO: what about setting no fill values?
-     call mkpio_wopen(trim(fsurdat), clobber=.true., pioid=pioid)
+     ! [YC DEV06 BEGIN] Propagate surface output-open errors
+     call mkpio_wopen(trim(fsurdat), clobber=.true., pioid=pioid, rc=rc, iotype=output_iotype)
+     if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+     ! [YC DEV06 END]
 
      ! Define dimensions
      call mkfile_define_dims(pioid, nx=mksrf_fgrid_mesh_nx, ny=mksrf_fgrid_mesh_ny, dynlanduse=.false.)
@@ -857,7 +867,10 @@ program mksurfdata
      allocate(pctlnd_pft_dyn(lsize_o))
 
      ! open output file
-     call mkpio_wopen(trim(fdyndat), clobber=.true., pioid=pioid)
+     ! [YC DEV06 BEGIN] Apply the same backend to transient output
+     call mkpio_wopen(trim(fdyndat), clobber=.true., pioid=pioid, rc=rc, iotype=output_iotype)
+     if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+     ! [YC DEV06 END]
 
      ! Define dimensions
      call mkfile_define_dims(pioid, nx=mksrf_fgrid_mesh_nx, ny=mksrf_fgrid_mesh_ny, dynlanduse=.true.)

@@ -1251,7 +1251,8 @@ contains
   ! [YC DEV05 END]
 
   !===============================================================================
-  subroutine mkpio_wopen(filename, clobber, pioid)
+  ! [YC DEV06 BEGIN] Separate output backend and propagate open errors
+  subroutine mkpio_wopen(filename, clobber, pioid, rc, iotype)
 
     !---------------
     ! open netcdf file
@@ -1266,43 +1267,59 @@ contains
     character(len=*)  , intent(in)    :: filename
     logical           , intent(in)    :: clobber
     type(file_desc_t) , intent(inout) :: pioid
+    integer          , intent(out)   :: rc
+    integer, optional, intent(in)    :: iotype
 
     ! local variables
     integer           :: rcode
     integer           :: nmode
+    integer           :: output_iotype
     character(*),parameter :: subName = '(mkpio_wopen) '
     !-------------------------------------------------------------------------------
+
+    rc = ESMF_SUCCESS
+    output_iotype = pio_iotype
+    if (present(iotype)) output_iotype = iotype
+    if (.not. pio_iotype_available(output_iotype)) then
+       call ESMF_LogWrite("Requested output backend is unavailable", ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       return
+    end if
 
     ! filename not open
     if (root_task) then
        write(ndiag,'(a)') "opening output file "//trim(filename)
+       write(ndiag,'(a,i0,a,i0)') "PIO output backend: ",output_iotype,"; input default: ",pio_iotype
     end if
 
     if (mkpio_file_exists(filename)) then
        if (clobber) then
           nmode = pio_clobber
           ! only applies to classic NETCDF files.
-          if(pio_iotype == PIO_IOTYPE_NETCDF .or. pio_iotype == PIO_IOTYPE_PNETCDF) then
+          if(output_iotype == PIO_IOTYPE_NETCDF .or. output_iotype == PIO_IOTYPE_PNETCDF) then
              nmode = ior(nmode,pio_ioformat)
           endif
-          rcode = pio_createfile(pio_iosystem, pioid, pio_iotype, trim(filename), nmode)
+          rcode = pio_createfile(pio_iosystem, pioid, output_iotype, trim(filename), nmode)
           if (root_task) write(ndiag,'(a)') trim(subname)//' creating file '//trim(filename)
        else
-          rcode = pio_openfile(pio_iosystem, pioid, pio_iotype, trim(filename), pio_write)
+          rcode = pio_openfile(pio_iosystem, pioid, output_iotype, trim(filename), pio_write)
           if (root_task) write(ndiag,'(a)') trim(subname)//' opening file '//trim(filename)
        endif
     else
        ! only applies to classic NETCDF files.
        nmode = pio_noclobber
-       if (pio_iotype == PIO_IOTYPE_NETCDF .or. pio_iotype == PIO_IOTYPE_PNETCDF) then
+       if (output_iotype == PIO_IOTYPE_NETCDF .or. output_iotype == PIO_IOTYPE_PNETCDF) then
           nmode = ior(nmode,pio_ioformat)
        endif
-       rcode = pio_createfile(pio_iosystem, pioid, pio_iotype, trim(filename), nmode)
+       rcode = pio_createfile(pio_iosystem, pioid, output_iotype, trim(filename), nmode)
        if (root_task) write(ndiag,'(a)') trim(subname) //' creating file '// trim(filename)
     endif
+    call mkpio_check_pio_status(rcode, "opening output file "//trim(filename), rc)
+    if (ChkErr(rc,__LINE__,u_FILE_u)) return
     call ESMF_LogWrite("successfully opened output file "//trim(filename), ESMF_LOGMSG_INFO)
 
   end subroutine mkpio_wopen
+  ! [YC DEV06 END]
 
   !===============================================================================
   subroutine mkpio_close(pioid, filename, rc)

@@ -13,7 +13,7 @@ Continuous mode preserves standard CTSM variable names and output dimensions.
 | Source geometry | Load a structured SCRIP Grid; retain an ESMF Mesh destination | DEV03 |
 | Shared processing | Reuse the urban Grid, common weighting data and denominator aggregates | DEV04 |
 | Large inputs | Read uncompressed CDF5 and process variables in bounded batches | DEV05 |
-| Output handling | Stage writes, reuse scalar descriptors and report progress/errors | DEV06 |
+| Output handling | Separate serial CDF5 output from parallel input; retain write staging and progress reporting | DEV06 |
 
 The IDs identify major responsibilities, not individual changes or release numbers.
 
@@ -33,6 +33,8 @@ These shapes use `ncdump` order; Fortran/PIO sees reversed dimension order.
 The current configuration uses ten thermal levels and static input fields.
 The cached 2-D reader requires common variable types; the current dataset supplies float32 spatial fields.
 The current production opener selects PnetCDF for uncompressed CDF5 urban input.
+The isolated `dev06/output-backend` branch selects serial NetCDF for continuous surface and transient output.
+Both output files retain CDF5 format; categorical output keeps its existing backend.
 
 The tool derives `WIND_HGT_CANYON = 0.5 * HT_ROOF` after aggregation.
 Users do not need to provide that variable for the current workflow.
@@ -100,6 +102,8 @@ Changing the source geometry does not require a separate production executable.
 
 Earlier full-scale component tests used ESMF 8.8.1, PIO 2.6.6 and 64 MPI ranks across eight Derecho nodes.
 Those results describe a tested configuration, not a universal resource recommendation.
+The output-backend experiment builds separately at `tools/mksurfdata_esmf/tool_bld/mksurfdata` inside its worktree.
+Its small round-trip checks pass; multi-rank and full-production validation remain pending.
 
 ### Evaluate the resulting dataset
 
@@ -125,7 +129,7 @@ Those results describe a tested configuration, not a universal resource recommen
 | Global 1 km production | End-to-end validation remains in progress |
 | Broader resolution support | Runtime destination selection exists; additional resolutions require validation |
 
-The baseline log and NetCDF output reside in `tools/mksurfdata_esmf/` with the `c250915` suffix.
+The baseline log and NetCDF output remain in the original checkout's `tools/mksurfdata_esmf/`, with the `c250915` suffix.
 Their actual creation date is September 25, 2025.
 The run metadata does not establish an exact source-to-commit match.
 

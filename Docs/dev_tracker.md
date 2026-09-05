@@ -153,7 +153,70 @@ Level slicing, persistent regridding fields, and output-backend separation remai
 The first stabilization run reached all scalar write calls but failed during consolidated synchronization.
 The subsequent three-write flush also failed; this does not establish buffered-variable count as the root cause.
 PIO status propagation cannot recover from an MPI abort inside a library call.
-Existing output still uses PnetCDF; serial NetCDF output is only a proposed controlled test.
+The isolated output-backend experiment now selects serial NetCDF for continuous-mode CDF5 output.
+Inputs retain their existing backends; categorical output retains the configured default.
+
+### DEV06 output-backend experiment — 2026-09-04
+
+| Item | Implementation |
+|---|---|
+| Branch | `dev06/output-backend`; no merge into the original checkout |
+| Worktree | `/glade/work/yifanc17/code/CTSM_mksurfdata_dev_output_backend` |
+| Baseline | `c77239382`, tagged `dev06-pre-output-backend`; preserves pre-experiment source, Docs and test sources |
+| Original checkout | Remains on `mksurfdata_esmf_cont_ucps` at `776b29182`, with its uncommitted development intact |
+| Opener | `mkpio_wopen(..., rc, iotype)`; required status, optional backend override |
+| Selection | Continuous surface/transient output uses `PIO_IOTYPE_NETCDF`; other modes retain `pio_iotype` |
+| File format | Existing `PIO_64BIT_DATA` retains CDF5 |
+| Errors | Reject unavailable backends; check returned create/open status before reporting success |
+| Unchanged | Input libraries, PIO system/rearranger, Grid/routes, formulas, batch sizes and flush cadence |
+
+The native Derecho build uses the existing Intel/Cray-MPICH, ESMF 8.8.1 and PIO 2.6.6 environment.
+The isolated CMake build creates `tools/mksurfdata_esmf/tool_bld/mksurfdata`; it does not replace the original executable.
+The worktree does not copy external submodules, large datasets, old executables or run logs.
+
+| Verification | Result |
+|---|---|
+| Preserved baseline build | Passed before implementation |
+| Test-first interface check | Failed against the baseline because the backend/status arguments did not exist |
+| Modified production build | Passed |
+| Singleton round trip | Both backends passed scalar, integer, radiative and ten-level thermal value checks |
+| Lifecycle | Shared-decomposition three-scalar flush, subsequent thermal write, close/reopen and independent CDF5 inquiry passed |
+| Failure returns | Unavailable backend and missing-parent create failures returned errors without creating output |
+| Multi-rank/full-context tests | Prepared; PBS validation pending |
+| Full surfdata/transient/categorical regression | Pending |
+
+The test links the production `mkpioMod` object; it does not duplicate the output-opening implementation.
+Initial test development exposed mismatched buffer/decomposition types; corrected tests match production double-precision output.
+Passing these small tests does not establish the cause of earlier production failures.
+PIO's Fortran sync/close wrappers expose no status argument; the test verifies their effect through readback.
+The negative test temporarily selects `PIO_BCAST_ERROR` to verify returned-status handling.
+Production retains `PIO_INTERNAL_ERROR`; library failures can abort before the helper returns.
+A two-rank launch outside PBS stopped with `No host list provided`; it did not execute the test.
+The [singleton verification log](/glade/derecho/scratch/yifanc17/tmp/dev06_output_final.fRXsz7/regression.log) records both backend passes.
+
+Run commands from this worktree's `tools/mksurfdata_esmf/`:
+
+```bash
+source tool_bld/.env_mach_specific.sh
+export TMPDIR=/glade/derecho/scratch/yifanc17/tmp/
+cmake --build tool_bld -j 4
+make -C grid_loading_test -f Makefile.ESMFGridTest test_PIOOutputBackend
+cd grid_loading_test
+qsub test_PIOOutputBackend.sh
+```
+
+After the small PBS test passes, test serial output with the global Grid and conservative route live:
+
+```bash
+qsub -v PIO_TEST_LARGE_CONTEXT=1,PIO_TEST_BACKEND=netcdf,PIO_TEST_STRIDE=8 \
+  -l select=8:ncpus=8:mpiprocs=8:mem=200GB -l walltime=02:00:00 test_PIOOutputBackend.sh
+```
+
+This lifecycle test retains five synthetic source buffers; it does not reproduce the complete production memory footprint.
+It does not read real urban input or perform the full UCP pipeline.
+Use `PIO_TEST_BACKEND=pnetcdf` for a separate comparison; `both` runs PnetCDF first, then serial NetCDF.
+Each submission creates a fresh private scratch directory and preserves launcher failure status.
+Merge requires user approval after the relevant PBS and production checks pass.
 
 ## History and validation evidence
 
@@ -178,9 +241,9 @@ The user relocated these artifacts into CODE_DIR after their recovery from `temp
 
 | Artifact | Evidence |
 |---|---|
-| [Baseline model log](../tools/mksurfdata_esmf/surfdata_0.9x1.25_hist_2015_78pfts_c250915.log) | Percentage completion, 23 UCP completions, output creation and final program completion |
-| [Baseline NetCDF](../tools/mksurfdata_esmf/surfdata_0.9x1.25_hist_2015_78pfts_c250915.nc) | 1,932,283,336 bytes; readable header; matching urban-input provenance |
-| [Baseline namelist](../tools/mksurfdata_esmf/surfdata_0.9x1.25_hist_2015_78pfts_c250915.namelist) | Companion configuration; duplicate continuous paths mean the model log is the execution authority |
+| [Baseline model log](/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/surfdata_0.9x1.25_hist_2015_78pfts_c250915.log) | Percentage completion, 23 UCP completions, output creation and final program completion |
+| [Baseline NetCDF](/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/surfdata_0.9x1.25_hist_2015_78pfts_c250915.nc) | 1,932,283,336 bytes; readable header; matching urban-input provenance |
+| [Baseline namelist](/glade/work/yifanc17/code/CTSM_mksurfdata_dev/tools/mksurfdata_esmf/surfdata_0.9x1.25_hist_2015_78pfts_c250915.namelist) | Companion configuration; duplicate continuous paths mean the model log is the execution authority |
 
 | Run property | Recorded value |
 |---|---|
@@ -197,7 +260,7 @@ The later October 2025 failed log does not invalidate this recovered September s
 
 ### Global 1 km experiments
 
-Job logs below reside in CODE_DIR or its `grid_loading_test/` folder.
+Historical job logs remain in the original CODE_DIR or its `grid_loading_test/` folder, outside this isolated worktree.
 
 | Evidence | Observation | DEV |
 |---|---|---|
