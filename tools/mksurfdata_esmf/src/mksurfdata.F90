@@ -590,18 +590,40 @@ program mksurfdata
                urban_classes, urban_region, rc=rc)
   flush(ndiag)
   if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in calling mkurban')
-  if (fsurdat /= ' ') then
-     if (root_task)  write(ndiag, '(a)') trim(subname)//" writing out urban region id"
-     if (root_task)  flush(ndiag)
-     call mkfile_output(pioid,  mesh_model, 'URBAN_REGION_ID', urban_region, rc=rc)
-     if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in calling mkfile_output')
-     call pio_syncfile(pioid)
-  end if
-  ! Note that final values of urban are not set and written out until further down
+	  if (fsurdat /= ' ') then
+	     ! [YC DEV01 BEGIN] Skip categorical region output in continuous mode
+	     if (use_continuous_ucp) then
+	        if (root_task)  write(ndiag, '(a)') trim(subname)//" skipping urban region id for continuous UCP"
+	        if (root_task)  flush(ndiag)
+	     else
+	        if (root_task)  write(ndiag, '(a)') trim(subname)//" writing out urban region id"
+	        if (root_task)  flush(ndiag)
+	        call mkfile_output(pioid,  mesh_model, 'URBAN_REGION_ID', urban_region, rc=rc)
+	        if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in calling mkfile_output')
+	        call pio_syncfile(pioid)
+	     end if
+	     ! [YC DEV01 END]
+	  end if
+	  ! Note that final values of urban are not set and written out until further down
 
-  ! Adjust pcturb
-  ! Make elevation [elev] from [ftopo, ffrac] dataset
-  ! Used only to screen pcturb, screen pcturb by elevation threshold from elev dataset
+     ! [YC DEV04 BEGIN] Run UCPs while the shared urban Grid is available
+     if (fsurdat /= ' ' .and. use_continuous_ucp) then
+        allocate (urban_classes_g(lsize_o,numurbl)); urban_classes_g(:,:) = spval
+        call normalize_classes_by_gcell(urban_classes, pcturb, urban_classes_g)
+        if (root_task)  write(ndiag, '(a)') trim(subname)//" making continuous urban parameters"
+        if (root_task) flush(ndiag)
+        call mkurbanpar(mksrf_furban, pioid, mesh_model, urban_region, urban_classes_g, &
+             urban_skip_abort_on_invalid_data_check, rc=rc)
+		! Propagate continuous-UCP errors to the main program.
+		if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in calling continuous mkurbanpar')
+        flush(ndiag)
+        deallocate(urban_classes_g)
+     end if
+     ! [YC DEV04 END]
+
+	  ! Adjust pcturb
+	  ! Make elevation [elev] from [ftopo, ffrac] dataset
+	  ! Used only to screen pcturb, screen pcturb by elevation threshold from elev dataset
   allocate(elev(lsize_o))
   elev(:) = spval
   ! NOTE(wjs, 2016-01-15) This uses the 'TOPO_ICE' variable for historical reasons
@@ -694,13 +716,16 @@ program mksurfdata
   if (root_task)  write(ndiag, '(a)') trim(subname)//" writing out percnt urban"
   if (root_task) flush(ndiag)
 
-  ! Make Urban Parameters from raw input data and write to surface dataset
-  ! Write to netcdf file is done inside mkurbanpar routine
-  if (fsurdat /= ' ') then
-     call mkurbanpar(mksrf_furban, pioid, mesh_model, urban_region, urban_classes_g, &
-          urban_skip_abort_on_invalid_data_check)
-     flush(ndiag)
-  end if
+	  ! Make Urban Parameters from raw input data and write to surface dataset
+	  ! Write to netcdf file is done inside mkurbanpar routine
+     ! [YC DEV04 BEGIN] Avoid repeating continuous UCP generation
+	  if (fsurdat /= ' ' .and. .not. use_continuous_ucp) then
+	     call mkurbanpar(mksrf_furban, pioid, mesh_model, urban_region, urban_classes_g, &
+	          urban_skip_abort_on_invalid_data_check, rc=rc)
+	     if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in calling mkurbanpar')
+	     flush(ndiag)
+	  end if
+	  ! [YC DEV04 END]
 
   ! -----------------------------------
   ! Write out PCT_URBAN, PCT_GLACIER, PCT_LAKE and PCT_WETLAND and

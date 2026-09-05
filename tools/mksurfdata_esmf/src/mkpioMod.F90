@@ -4,6 +4,9 @@ module mkpioMod
   use pio
   use shr_kind_mod , only : r8 => shr_kind_r8, r4 => shr_kind_r4
   use shr_kind_mod , only : i2 => shr_kind_i2, i4 => shr_kind_i4
+  ! [YC DEV03 BEGIN] Wide Grid size arithmetic
+  use shr_kind_mod , only : i8 => shr_kind_i8
+  ! [YC DEV03 END]
   use shr_kind_mod , only : cl => shr_kind_cl, cs => shr_kind_cs
   use shr_sys_mod  , only : shr_sys_abort
   use mkutilsMod   , only : chkerr
@@ -25,6 +28,13 @@ module mkpioMod
   public :: mkpio_get_dimlengths
   public :: mkpio_put_time_slice
 
+  ! [YC DEV03 BEGIN] Grid input interfaces; caching DEV04, status DEV06
+  public :: mkpio_iodesc_rawdata_grid
+  public :: mkpio_get_rawdata_grid_cached
+  public :: mkpio_check_pio_status
+  public :: mkpio_open_rawdata
+  ! [YC DEV03 END]
+
   interface mkpio_get_rawdata_level
      module procedure mkpio_get_rawdata1d_level_real4
      module procedure mkpio_get_rawdata1d_level_real8
@@ -37,6 +47,10 @@ module mkpioMod
      module procedure mkpio_get_rawdata1d_real8
      module procedure mkpio_get_rawdata2d_real4
      module procedure mkpio_get_rawdata2d_real8
+     ! [YC DEV03 BEGIN] Grid input overloads
+     module procedure mkpio_get_rawdata1d_real8_grid
+     module procedure mkpio_get_rawdata2d_real8_grid
+     ! [YC DEV03 END]
   end interface mkpio_get_rawdata
 
   interface mkpio_def_spatial_var
@@ -390,6 +404,243 @@ contains
 
   end subroutine mkpio_get_rawdata2d_real8
 
+  ! [YC DEV03 BEGIN] Read a scalar Grid field
+  subroutine mkpio_get_rawdata1d_real8_grid(pioid, varname, grid_i, data_i, nt, rc)
+
+    type(file_desc_t), intent(inout) :: pioid
+    character(len=*) , intent(in)    :: varname
+    type(ESMF_Grid)  , intent(in)    :: grid_i
+    real(r8)         , intent(inout) :: data_i(:)
+    integer, optional, intent(in)    :: nt
+    integer          , intent(out)   :: rc
+
+    type(var_desc_t)          :: pio_varid
+    integer                   :: pio_vartype
+    type(io_desc_t)           :: pio_iodesc
+    integer(i2) , allocatable :: data_short(:)
+    integer(i4) , allocatable :: data_int(:)
+    real(r4)    , allocatable :: data_real(:)
+    integer                   :: lsize
+    integer                   :: rcode
+    character(len=*), parameter :: subname = 'mkpio_get_rawdata1d_real8_grid'
+
+    rc = ESMF_SUCCESS
+    lsize = size(data_i)
+
+    call mkpio_iodesc_rawdata_grid(grid_i, trim(varname), pioid, pio_varid, &
+         pio_vartype, pio_iodesc, rc, expected_nlev=1)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+
+    if (present(nt)) then
+       call pio_setframe(pioid, pio_varid, int(nt,kind=Pio_Offset_Kind))
+    end if
+
+    if (pio_vartype == PIO_SHORT) then
+       allocate(data_short(lsize))
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_short, rcode)
+       data_i = real(data_short, kind=r8)
+       deallocate(data_short)
+    else if (pio_vartype == PIO_INT) then
+       allocate(data_int(lsize))
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_int, rcode)
+       data_i = real(data_int, kind=r8)
+       deallocate(data_int)
+    else if (pio_vartype == PIO_REAL) then
+       allocate(data_real(lsize))
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_real, rcode)
+       data_i = real(data_real, kind=r8)
+       deallocate(data_real)
+    else if (pio_vartype == PIO_DOUBLE) then
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_i, rcode)
+    else
+       call shr_sys_abort(subname//" ERROR: unsupported variable type for "//trim(varname))
+    end if
+
+    if (rcode /= PIO_NOERR) then
+       call ESMF_LogWrite(subname//" failed to read "//trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+    end if
+    call pio_freedecomp(pioid, pio_iodesc)
+
+  end subroutine mkpio_get_rawdata1d_real8_grid
+  ! [YC DEV03 END]
+
+  ! [YC DEV04 BEGIN] Read with a cached source decomposition
+  subroutine mkpio_get_rawdata_grid_cached(pioid, varname, pio_iodesc, &
+       pio_vartype_expected, dimlens_expected, data_i, rc)
+
+    type(file_desc_t), intent(inout) :: pioid
+    character(len=*) , intent(in)    :: varname
+    type(io_desc_t)  , intent(inout) :: pio_iodesc
+    integer          , intent(in)    :: pio_vartype_expected
+    integer          , intent(in)    :: dimlens_expected(2)
+    real(r8)         , intent(out)   :: data_i(:)
+    integer          , intent(out)   :: rc
+
+    type(var_desc_t)          :: pio_varid
+    integer                   :: pio_vartype
+    integer                   :: ndims
+    integer                   :: dimids(2)
+    integer                   :: dimlens(2)
+    integer                   :: n
+    integer                   :: pio_rc
+    integer(i2), allocatable  :: data_short(:)
+    integer(i4), allocatable  :: data_int(:)
+    real(r4), allocatable     :: data_real(:)
+    character(len=cs)         :: dimname
+    character(len=*), parameter :: subname = 'mkpio_get_rawdata_grid_cached'
+
+    rc = ESMF_SUCCESS
+
+    ! Propagate PIO errors immediately.
+    pio_rc = pio_inq_varid(pioid, trim(varname), pio_varid)
+    call mkpio_check_pio_status(pio_rc, "inquiring cached Grid variable "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) return
+
+    pio_rc = pio_inq_vartype(pioid, pio_varid, pio_vartype)
+    call mkpio_check_pio_status(pio_rc, "inquiring cached Grid type for "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) return
+
+    if (pio_vartype /= pio_vartype_expected) then
+       call ESMF_LogWrite(subname//" found a type incompatible with the cached decomposition for "// &
+            trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       return
+    end if
+
+    pio_rc = pio_inq_varndims(pioid, pio_varid, ndims)
+    call mkpio_check_pio_status(pio_rc, "inquiring cached Grid rank for "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) return
+    if (ndims /= 2) then
+       call ESMF_LogWrite(subname//" requires a rank-2 variable for "//trim(varname), &
+            ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       return
+    end if
+
+    pio_rc = pio_inq_vardimid(pioid, pio_varid, dimids)
+    call mkpio_check_pio_status(pio_rc, "inquiring cached Grid dimensions for "// &
+         trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) return
+    do n = 1,2
+       pio_rc = pio_inq_dimlen(pioid, dimids(n), dimlens(n))
+       call mkpio_check_pio_status(pio_rc, "inquiring cached Grid dimension length for "// &
+            trim(varname), rc)
+       if (rc /= ESMF_SUCCESS) return
+       pio_rc = pio_inq_dimname(pioid, dimids(n), dimname)
+       call mkpio_check_pio_status(pio_rc, "inquiring cached Grid dimension name for "// &
+            trim(varname), rc)
+       if (rc /= ESMF_SUCCESS) return
+       if ((n == 1 .and. trim(dimname) /= 'lon') .or. &
+            (n == 2 .and. trim(dimname) /= 'lat')) then
+          call ESMF_LogWrite(subname//" requires lon and lat dimensions for "//trim(varname), &
+               ESMF_LOGMSG_ERROR)
+          rc = ESMF_FAILURE
+          return
+       end if
+    end do
+    if (any(dimlens /= dimlens_expected)) then
+       call ESMF_LogWrite(subname//" found dimensions incompatible with the cached decomposition for "// &
+            trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       return
+    end if
+
+    if (pio_vartype == PIO_SHORT) then
+       allocate(data_short(size(data_i)))
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_short, pio_rc)
+       if (pio_rc == PIO_NOERR) data_i = real(data_short, kind=r8)
+       deallocate(data_short)
+    else if (pio_vartype == PIO_INT) then
+       allocate(data_int(size(data_i)))
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_int, pio_rc)
+       if (pio_rc == PIO_NOERR) data_i = real(data_int, kind=r8)
+       deallocate(data_int)
+    else if (pio_vartype == PIO_REAL) then
+       allocate(data_real(size(data_i)))
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_real, pio_rc)
+       if (pio_rc == PIO_NOERR) data_i = real(data_real, kind=r8)
+       deallocate(data_real)
+    else if (pio_vartype == PIO_DOUBLE) then
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_i, pio_rc)
+    else
+       call ESMF_LogWrite(subname//" found an unsupported type for "//trim(varname), &
+            ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       return
+    end if
+
+    call mkpio_check_pio_status(pio_rc, "reading cached Grid variable "//trim(varname), rc)
+
+  end subroutine mkpio_get_rawdata_grid_cached
+  ! [YC DEV04 END]
+
+  !===============================================================
+  ! [YC DEV03 BEGIN] Read a multilevel Grid field
+  subroutine mkpio_get_rawdata2d_real8_grid(pioid, varname, grid_i, data_i, setframe, rc)
+
+    type(file_desc_t) , intent(inout) :: pioid
+    character(len=*)  , intent(in)    :: varname
+    type(ESMF_Grid)   , intent(in)    :: grid_i
+    real(r8)          , intent(inout) :: data_i(:,:)
+    integer, optional , intent(in)    :: setframe
+    integer           , intent(out)   :: rc
+
+    type(var_desc_t)       :: pio_varid
+    integer                :: pio_vartype
+    type(io_desc_t)        :: pio_iodesc
+    real(r4), allocatable  :: data_real2d(:,:)
+    real(r8), allocatable  :: data_double2d(:,:)
+    integer                :: lsize
+    integer                :: nlev
+    integer                :: n
+    integer                :: l
+    integer                :: rcode
+    character(len=*), parameter :: subname = 'mkpio_get_rawdata2d_real8_grid'
+
+    rc = ESMF_SUCCESS
+    nlev = size(data_i, dim=1)
+    lsize = size(data_i, dim=2)
+
+    call mkpio_iodesc_rawdata_grid(grid_i, trim(varname), pioid, pio_varid, &
+         pio_vartype, pio_iodesc, rc, expected_nlev=nlev)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+
+    if (present(setframe)) then
+       call pio_setframe(pioid, pio_varid, int(setframe,kind=Pio_Offset_Kind))
+    end if
+
+    if (pio_vartype == PIO_REAL) then
+       allocate(data_real2d(lsize,nlev))
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_real2d, rcode)
+       do l = 1,nlev
+          do n = 1,lsize
+             data_i(l,n) = real(data_real2d(n,l), kind=r8)
+          end do
+       end do
+       deallocate(data_real2d)
+    else if (pio_vartype == PIO_DOUBLE) then
+       allocate(data_double2d(lsize,nlev))
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_double2d, rcode)
+       do l = 1,nlev
+          do n = 1,lsize
+             data_i(l,n) = data_double2d(n,l)
+          end do
+       end do
+       deallocate(data_double2d)
+    else
+       call shr_sys_abort(subname//" ERROR: only real and double types are supported for "//trim(varname))
+    end if
+
+    if (rcode /= PIO_NOERR) then
+       call ESMF_LogWrite(subname//" failed to read "//trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+    end if
+    call pio_freedecomp(pioid, pio_iodesc)
+
+  end subroutine mkpio_get_rawdata2d_real8_grid
+  ! [YC DEV03 END]
+
   !===============================================================
   subroutine mkpio_iodesc_rawdata( mesh, varname, pioid, pio_varid,  pio_vartype, pio_iodesc, rc)
 
@@ -524,6 +775,221 @@ contains
 
   end subroutine mkpio_iodesc_rawdata
 
+  ! [YC DEV03 BEGIN] Build Grid input decomposition
+  subroutine mkpio_iodesc_rawdata_grid(grid, varname, pioid, pio_varid, &
+       pio_vartype, pio_iodesc, rc, expected_nlev, spatial_dimlens)
+
+    type(ESMF_Grid)   , intent(in)    :: grid
+    character(len=*)  , intent(in)    :: varname
+    type(file_desc_t) , intent(inout) :: pioid
+    type(var_desc_t)  , intent(out)   :: pio_varid
+    integer           , intent(out)   :: pio_vartype
+    type(io_desc_t)   , intent(inout) :: pio_iodesc
+    integer           , intent(out)   :: rc
+    integer, optional , intent(in)    :: expected_nlev
+    integer, optional , intent(out)   :: spatial_dimlens(2)
+
+    type(ESMF_DistGrid) :: distgrid
+    integer, allocatable :: compdof(:)
+    integer(PIO_OFFSET_KIND), allocatable :: compdof3d(:)
+    integer, allocatable :: dimids(:)
+    integer, allocatable :: dimlens(:)
+    character(len=cs) :: first_dimname
+    character(len=cs) :: second_dimname
+    integer :: actual_nlev
+    integer :: cnt
+    integer :: lsize
+    integer :: m
+    integer :: mpi_error
+    integer :: n
+    integer :: ndims
+    integer :: pio_rc
+    integer :: unlimdim
+    integer(i8) :: global_lsize
+    integer(i8) :: local_lsize
+    integer(i8) :: spatial_size
+    integer(PIO_OFFSET_KIND) :: offset
+    logical :: unlimited_dim
+    character(len=*), parameter :: subname = 'mkpio_iodesc_rawdata_grid'
+
+    rc = ESMF_SUCCESS
+
+    call ESMF_GridGet(grid, distgrid=distgrid, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    call ESMF_DistGridGet(distgrid, localDE=0, elementCount=lsize, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    allocate(compdof(lsize))
+    call ESMF_DistGridGet(distgrid, localDE=0, seqIndexList=compdof, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) then
+       deallocate(compdof)
+       return
+    end if
+
+    local_lsize = int(lsize,kind=i8)
+    call mpi_allreduce(local_lsize, global_lsize, 1, MPI_INTEGER8, MPI_SUM, &
+         mpicom, mpi_error)
+    if (mpi_error /= MPI_SUCCESS) then
+       call ESMF_LogWrite(subname//" failed to determine the global Grid size", &
+            ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       deallocate(compdof)
+       return
+    end if
+
+    pio_rc = pio_inq_varid(pioid, trim(varname), pio_varid)
+    call mkpio_check_pio_status(pio_rc, "inquiring variable "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(compdof)
+       return
+    end if
+    pio_rc = pio_inq_vartype(pioid, pio_varid, pio_vartype)
+    call mkpio_check_pio_status(pio_rc, "inquiring type for "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(compdof)
+       return
+    end if
+    pio_rc = pio_inq_varndims(pioid, pio_varid, ndims)
+    call mkpio_check_pio_status(pio_rc, "inquiring rank for "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(compdof)
+       return
+    end if
+    if (ndims /= 2 .and. ndims /= 3) then
+       call ESMF_LogWrite(subname//" requires a rank-2 or rank-3 lon-lat variable: "// &
+            trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       deallocate(compdof)
+       return
+    end if
+
+    allocate(dimids(ndims))
+    allocate(dimlens(ndims))
+    pio_rc = pio_inq_vardimid(pioid, pio_varid, dimids)
+    call mkpio_check_pio_status(pio_rc, "inquiring dimensions for "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(compdof, dimids, dimlens)
+       return
+    end if
+    do n = 1,ndims
+       pio_rc = pio_inq_dimlen(pioid, dimids(n), dimlens(n))
+       call mkpio_check_pio_status(pio_rc, "inquiring dimension length for "// &
+            trim(varname), rc)
+       if (rc /= ESMF_SUCCESS) then
+          deallocate(compdof, dimids, dimlens)
+          return
+       end if
+    end do
+    pio_rc = pio_inq_dimname(pioid, dimids(1), first_dimname)
+    call mkpio_check_pio_status(pio_rc, "inquiring first dimension for "// &
+         trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(compdof, dimids, dimlens)
+       return
+    end if
+    pio_rc = pio_inq_dimname(pioid, dimids(2), second_dimname)
+    call mkpio_check_pio_status(pio_rc, "inquiring second dimension for "// &
+         trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(compdof, dimids, dimlens)
+       return
+    end if
+    if (trim(first_dimname) /= 'lon' .or. trim(second_dimname) /= 'lat') then
+       call ESMF_LogWrite(subname//" requires lon and lat as the first two PIO dimensions for "// &
+            trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       deallocate(compdof, dimids, dimlens)
+       return
+    end if
+
+    spatial_size = int(dimlens(1),kind=i8) * int(dimlens(2),kind=i8)
+    if (spatial_size /= global_lsize) then
+       call ESMF_LogWrite(subname//" found different data and Grid cell counts for "// &
+            trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       deallocate(compdof, dimids, dimlens)
+       return
+    end if
+    if (present(spatial_dimlens)) spatial_dimlens = dimlens(1:2)
+    if (lsize > 0) then
+       if (minval(compdof) < 1 .or. int(maxval(compdof),kind=i8) > spatial_size) then
+          call ESMF_LogWrite(subname//" found Grid sequence indices outside the data domain for "// &
+               trim(varname), ESMF_LOGMSG_ERROR)
+          rc = ESMF_FAILURE
+          deallocate(compdof, dimids, dimlens)
+          return
+       end if
+    end if
+
+    pio_rc = pio_inq_unlimdim(pioid, unlimdim)
+    call mkpio_check_pio_status(pio_rc, "inquiring unlimited dimension for "// &
+         trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(compdof, dimids, dimlens)
+       return
+    end if
+    unlimited_dim = (dimids(ndims) == unlimdim)
+    if (unlimited_dim) then
+       call ESMF_LogWrite(subname//" does not support time-varying Grid input for "// &
+            trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       deallocate(compdof, dimids, dimlens)
+       return
+    end if
+
+    actual_nlev = 1
+    if (ndims == 3) actual_nlev = dimlens(3)
+    if (present(expected_nlev)) then
+       if (actual_nlev /= expected_nlev) then
+          call ESMF_LogWrite(subname//" found an unexpected level count for "// &
+               trim(varname), ESMF_LOGMSG_ERROR)
+          rc = ESMF_FAILURE
+          deallocate(compdof, dimids, dimlens)
+          return
+       end if
+    end if
+
+    if (ndims == 2) then
+       call pio_initdecomp(pio_iosystem, pio_vartype, dimlens, compdof, pio_iodesc)
+    else
+       offset = int(dimlens(1),PIO_OFFSET_KIND) * int(dimlens(2),PIO_OFFSET_KIND)
+       allocate(compdof3d(actual_nlev*lsize))
+       cnt = 0
+       do n = 1,actual_nlev
+          do m = 1,lsize
+             cnt = cnt + 1
+             compdof3d(cnt) = int(n-1,PIO_OFFSET_KIND)*offset + &
+                  int(compdof(m),PIO_OFFSET_KIND)
+          end do
+       end do
+       call pio_initdecomp(pio_iosystem, pio_vartype, dimlens, compdof3d, pio_iodesc)
+       deallocate(compdof3d)
+    end if
+
+    deallocate(compdof, dimids, dimlens)
+
+  end subroutine mkpio_iodesc_rawdata_grid
+  ! [YC DEV03 END]
+
+  !===============================================================
+  ! [YC DEV06 BEGIN] Propagate PIO status
+  subroutine mkpio_check_pio_status(pio_rc, operation, rc)
+
+    integer          , intent(in)  :: pio_rc
+    character(len=*) , intent(in)  :: operation
+    integer          , intent(out) :: rc
+    character(len=32) :: pio_rc_string
+
+    rc = ESMF_SUCCESS
+    if (pio_rc /= PIO_NOERR) then
+       write(pio_rc_string,'(i0)') pio_rc
+       call ESMF_LogWrite("PIO failed while "//trim(operation)//"; status="// &
+            trim(pio_rc_string), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+    end if
+
+  end subroutine mkpio_check_pio_status
+  ! [YC DEV06 END]
+
   !===============================================================
   subroutine mkpio_iodesc_output(pioid, mesh, varname, pio_iodesc, rc)
 
@@ -559,26 +1025,61 @@ contains
     rc = ESMF_SUCCESS
 
     ! get pio variable id, type and dimension information
+    ! [YC DEV06 BEGIN] Validate output metadata and decomposition indices
+    ! Propagate PIO errors immediately.
     rcode = pio_inq_varid(pioid, trim(varname), pio_varid)
+    call mkpio_check_pio_status(rcode, "inquiring output variable "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) return
     rcode = pio_inq_vartype(pioid, pio_varid, pio_vartype)
+    call mkpio_check_pio_status(rcode, "inquiring output type for "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) return
     rcode = pio_inq_varndims(pioid, pio_varid, ndims)
+    call mkpio_check_pio_status(rcode, "inquiring output rank for "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) return
     allocate(dimids(ndims))
     allocate(dimlens(ndims))
     rcode = pio_inq_vardimid(pioid, pio_varid, dimids(1:ndims))
+    call mkpio_check_pio_status(rcode, "inquiring output dimensions for "//trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(dimids, dimlens)
+       return
+    end if
     do n = 1, ndims
        rcode = pio_inq_dimlen(pioid, dimids(n), dimlens(n))
+       call mkpio_check_pio_status(rcode, "inquiring output dimension length for "// &
+            trim(varname), rc)
+       if (rc /= ESMF_SUCCESS) then
+          deallocate(dimids, dimlens)
+          return
+       end if
     end do
     rcode = pio_inq_unlimdim(pioid, unlimdim)
+    call mkpio_check_pio_status(rcode, "inquiring output unlimited dimension for "// &
+         trim(varname), rc)
+    if (rc /= ESMF_SUCCESS) then
+       deallocate(dimids, dimlens)
+       return
+    end if
     unlimited_dim = (dimids(ndims) == unlimdim)
 
     ! Get compdof from mesh
     call ESMF_MeshGet(mesh, elementdistGrid=distGrid, rc=rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    if (ChkErr(rc,__LINE__,u_FILE_u)) then
+       deallocate(dimids, dimlens)
+       return
+    end if
     call ESMF_DistGridGet(distGrid, localDe=0, elementCount=lsize, rc=rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    if (ChkErr(rc,__LINE__,u_FILE_u)) then
+       deallocate(dimids, dimlens)
+       return
+    end if
     allocate(compdof(lsize))
     call ESMF_DistGridGet(distGrid, localDe=0, seqIndexList=compdof, rc=rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    if (ChkErr(rc,__LINE__,u_FILE_u)) then
+       deallocate(compdof, dimids, dimlens)
+       return
+    end if
+    ! [YC DEV06 END]
 
     ! Create compdof3d if needed
     nlev = 0
@@ -696,6 +1197,9 @@ contains
     ! deallocate memory
     deallocate(compdof)
     if (allocated(compdof3d)) deallocate(compdof3d)
+    ! [YC DEV06 BEGIN] Release output dimension metadata
+    deallocate(dimids, dimlens)
+    ! [YC DEV06 END]
 
   end subroutine mkpio_iodesc_output
 
@@ -724,6 +1228,27 @@ contains
     if (tmp(1) == 1) mkpio_file_exists = .true.
 
   end function mkpio_file_exists
+
+  ! [YC DEV05 BEGIN] Select the raw-data I/O backend
+  subroutine mkpio_open_rawdata(filename, pioid, rc, iotype)
+
+    character(len=*)  , intent(in)    :: filename
+    type(file_desc_t) , intent(inout) :: pioid
+    integer           , intent(out)   :: rc
+    integer, optional , intent(in)    :: iotype
+
+    integer :: input_iotype
+    integer :: pio_rc
+
+    input_iotype = pio_iotype
+    if (present(iotype)) input_iotype = iotype
+
+    pio_rc = pio_openfile(pio_iosystem, pioid, input_iotype, &
+         trim(filename), PIO_NOWRITE)
+    call mkpio_check_pio_status(pio_rc, "opening raw data file "//trim(filename), rc)
+
+  end subroutine mkpio_open_rawdata
+  ! [YC DEV05 END]
 
   !===============================================================================
   subroutine mkpio_wopen(filename, clobber, pioid)

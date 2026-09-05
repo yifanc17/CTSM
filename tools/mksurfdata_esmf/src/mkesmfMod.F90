@@ -12,12 +12,19 @@ module mkesmfMod
   public :: get_meshareas
   public :: create_routehandle_r4
   public :: create_routehandle_r8
+  ! [YC DEV03 BEGIN] Grid-to-Mesh route interface
+  public :: create_routehandle_grid_to_mesh_r8
+  ! [YC DEV03 END]
 
   interface regrid_rawdata
      module procedure regrid_rawdata1d_r4
      module procedure regrid_rawdata1d_r8
      module procedure regrid_rawdata2d_r4
      module procedure regrid_rawdata2d_r8
+     ! [YC DEV03 BEGIN] Grid regridding overloads
+     module procedure regrid_rawdata1d_grid_to_mesh_r8
+     module procedure regrid_rawdata2d_grid_to_mesh_r8
+     ! [YC DEV03 END]
   end interface regrid_rawdata
 
   character(len=*) , parameter :: u_FILE_u = &
@@ -171,6 +178,67 @@ contains
     if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
 
   end subroutine create_routehandle_r8
+
+  ! [YC DEV03 BEGIN] Conservative Grid-to-Mesh route
+  subroutine create_routehandle_grid_to_mesh_r8(grid_i, mesh_o, norm_by_fracs, &
+       routehandle, frac_o, rc)
+
+    type(ESMF_Grid)        , intent(in)    :: grid_i
+    type(ESMF_Mesh)        , intent(in)    :: mesh_o
+    logical                , intent(in)    :: norm_by_fracs
+    type(ESMF_RouteHandle) , intent(inout) :: routehandle
+    real(r8), optional     , intent(inout) :: frac_o(:)
+    integer                , intent(out)   :: rc
+
+    integer :: dstMaskValue = -987987
+    integer :: srcTermProcessing_Value = 0
+    type(ESMF_NormType_Flag) :: normtype
+    type(ESMF_Field) :: field_i
+    type(ESMF_Field) :: field_o
+    type(ESMF_Field) :: dstfracfield
+    real(r8), pointer :: dataptr(:)
+    character(len=*), parameter :: subname = 'create_routehandle_grid_to_mesh_r8'
+
+    rc = ESMF_SUCCESS
+
+    field_i = ESMF_FieldCreate(grid_i, ESMF_TYPEKIND_R8, &
+         staggerloc=ESMF_STAGGERLOC_CENTER, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    field_o = ESMF_FieldCreate(mesh_o, ESMF_TYPEKIND_R8, &
+         meshloc=ESMF_MESHLOC_ELEMENT, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    dstfracfield = ESMF_FieldCreate(mesh_o, ESMF_TYPEKIND_R8, &
+         meshloc=ESMF_MESHLOC_ELEMENT, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+
+    if (norm_by_fracs) then
+       normtype = ESMF_NORMTYPE_FRACAREA
+    else
+       normtype = ESMF_NORMTYPE_DSTAREA
+    end if
+
+    call ESMF_FieldRegridStore(field_i, field_o, routehandle=routehandle, &
+         regridmethod=ESMF_REGRIDMETHOD_CONSERVE, normType=normtype, &
+         dstMaskValues=(/dstMaskValue/), &
+         srcTermProcessing=srcTermProcessing_Value, &
+         ignoreDegenerate=.true., unmappedaction=ESMF_UNMAPPEDACTION_IGNORE, &
+         dstFracField=dstfracfield, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    call ESMF_VMLogMemInfo("After regridstore in "//trim(subname))
+
+    call ESMF_FieldGet(dstfracfield, farrayptr=dataptr, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    if (present(frac_o)) frac_o = dataptr
+
+    call ESMF_FieldDestroy(field_i, nogarbage=.true., rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    call ESMF_FieldDestroy(field_o, nogarbage=.true., rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    call ESMF_FieldDestroy(dstfracfield, nogarbage=.true., rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+
+  end subroutine create_routehandle_grid_to_mesh_r8
+  ! [YC DEV03 END]
 
   !===============================================================
   subroutine regrid_rawdata1d_r4(mesh_i, mesh_o, routehandle, data_i, data_o, rc)
@@ -365,6 +433,109 @@ contains
     if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
 
   end subroutine regrid_rawdata2d_r8
+
+  ! [YC DEV03 BEGIN] Scalar and multilevel Grid regridding
+  subroutine regrid_rawdata1d_grid_to_mesh_r8(grid_i, mesh_o, routehandle, &
+       data_i, data_o, rc)
+
+    type(ESMF_Grid)        , intent(in)    :: grid_i
+    type(ESMF_Mesh)        , intent(in)    :: mesh_o
+    type(ESMF_RouteHandle) , intent(inout) :: routehandle
+    real(r8)               , intent(in)    :: data_i(:)
+    real(r8)               , intent(inout) :: data_o(:)
+    integer                , intent(out)   :: rc
+
+    type(ESMF_Field) :: field_i
+    type(ESMF_Field) :: field_o
+    real(r8), pointer :: dataptr_i(:,:)
+    real(r8), pointer :: dataptr_o(:)
+    logical :: checkflag = .false.
+
+    rc = ESMF_SUCCESS
+
+    field_i = ESMF_FieldCreate(grid_i, ESMF_TYPEKIND_R8, &
+         staggerloc=ESMF_STAGGERLOC_CENTER, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    field_o = ESMF_FieldCreate(mesh_o, ESMF_TYPEKIND_R8, &
+         meshloc=ESMF_MESHLOC_ELEMENT, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+
+    call ESMF_FieldGet(field_i, localDE=0, farrayptr=dataptr_i, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    dataptr_i = reshape(data_i, shape(dataptr_i))
+    call ESMF_FieldGet(field_o, farrayptr=dataptr_o, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    dataptr_o = 0._r8
+
+    call ESMF_FieldRegrid(field_i, field_o, routehandle=routehandle, &
+         termorderflag=ESMF_TERMORDER_SRCSEQ, checkflag=checkflag, &
+         zeroregion=ESMF_REGION_TOTAL, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    call ESMF_FieldGet(field_o, farrayptr=dataptr_o, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    data_o = dataptr_o
+
+    call ESMF_FieldDestroy(field_i, nogarbage=.true., rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    call ESMF_FieldDestroy(field_o, nogarbage=.true., rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+
+  end subroutine regrid_rawdata1d_grid_to_mesh_r8
+
+  !===============================================================
+  subroutine regrid_rawdata2d_grid_to_mesh_r8(grid_i, mesh_o, routehandle, &
+       data_i, data_o, lbound, ubound, rc)
+
+    type(ESMF_Grid)        , intent(in)    :: grid_i
+    type(ESMF_Mesh)        , intent(in)    :: mesh_o
+    type(ESMF_RouteHandle) , intent(inout) :: routehandle
+    real(r8)               , intent(in)    :: data_i(:,:)
+    real(r8)               , intent(inout) :: data_o(:,:)
+    integer                , intent(in)    :: lbound
+    integer                , intent(in)    :: ubound
+    integer                , intent(out)   :: rc
+
+    type(ESMF_Field) :: field_i
+    type(ESMF_Field) :: field_o
+    real(r8), pointer :: dataptr_i(:,:,:)
+    real(r8), pointer :: dataptr_o(:,:)
+    logical :: checkflag = .false.
+
+    rc = ESMF_SUCCESS
+
+    field_i = ESMF_FieldCreate(grid_i, ESMF_TYPEKIND_R8, &
+         staggerloc=ESMF_STAGGERLOC_CENTER, &
+         ungriddedLbound=(/lbound/), ungriddedUbound=(/ubound/), &
+         gridToFieldMap=(/2,3/), rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    field_o = ESMF_FieldCreate(mesh_o, ESMF_TYPEKIND_R8, &
+         meshloc=ESMF_MESHLOC_ELEMENT, &
+         ungriddedLbound=(/lbound/), ungriddedUbound=(/ubound/), &
+         gridToFieldMap=(/2/), rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+
+    call ESMF_FieldGet(field_i, localDE=0, farrayptr=dataptr_i, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    dataptr_i = reshape(data_i, shape(dataptr_i))
+    call ESMF_FieldGet(field_o, farrayptr=dataptr_o, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    dataptr_o = 0._r8
+
+    call ESMF_FieldRegrid(field_i, field_o, routehandle=routehandle, &
+         termorderflag=ESMF_TERMORDER_SRCSEQ, checkflag=checkflag, &
+         zeroregion=ESMF_REGION_TOTAL, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    call ESMF_FieldGet(field_o, farrayptr=dataptr_o, rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    data_o = dataptr_o
+
+    call ESMF_FieldDestroy(field_i, nogarbage=.true., rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    call ESMF_FieldDestroy(field_o, nogarbage=.true., rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+
+  end subroutine regrid_rawdata2d_grid_to_mesh_r8
+  ! [YC DEV03 END]
 
   !===============================================================
   subroutine get_meshareas(mesh, areas, rc)

@@ -11,15 +11,20 @@ module mkurbanparMod
   use mkpioMod         , only : mkpio_get_rawdata, pio_iotype, pio_iosystem
   use mkpioMod         , only : mkpio_iodesc_output, mkpio_get_rawdata
   use mkesmfMod        , only : regrid_rawdata, create_routehandle_r8
+  ! [YC DEV03 BEGIN] Grid input and regridding interfaces
+  use mkpioMod         , only : mkpio_open_rawdata, mkpio_iodesc_rawdata_grid
+  use mkpioMod         , only : mkpio_get_rawdata_grid_cached, mkpio_check_pio_status
+  use mkesmfMod        , only : create_routehandle_grid_to_mesh_r8
+  ! [YC DEV03 END]
   use mkutilsMod       , only : chkerr
   use mkvarctl         , only : root_task, ndiag, ispval, outnc_double
   use mkutilsMod       , only : normalize_classes_by_gcell
   use mkdiagnosticsMod , only : output_diagnostics_index, output_diagnostics_continuous
   use mkindexmapMod    , only : dim_slice_type, lookup_2d_netcdf
   use mkvarpar         , only : numrad, numsolar, re
-  !=======================[YC DEV]=======================
-  use mkinputMod       , only : use_continuous_ucp, mksrf_furban_cont_ucp, mksrf_furban_cont_ucp_mesh
-  !=======================[YC DEV]=======================
+  ! [YC DEV01 BEGIN] Continuous-mode configuration
+  use mkinputMod       , only : use_continuous_ucp, mksrf_furban_cont_ucp_mesh
+  ! [YC DEV01 END]
 
   implicit none
   private
@@ -47,6 +52,11 @@ module mkurbanparMod
   integer         , parameter :: index_nodata = 0
   real(r8)        , allocatable :: frac_o_mkurban_nonorm(:)
   type(ESMF_RouteHandle) :: routehandle_mkurban_nonorm
+  ! [YC DEV04 BEGIN] Shared urban source Grid
+  type(ESMF_Grid) :: continuous_urban_grid
+  logical :: continuous_urban_grid_created = .false.
+  character(len=4096) :: continuous_urban_grid_filename = ' '
+  ! [YC DEV04 END]
   character(len=*), parameter :: modname = 'mkurbanparMod'
 
   private :: index_nodata
@@ -72,13 +82,12 @@ contains
 	 character(len=*), parameter :: subname = 'mkurbanInit'
 	 !-----------------------------------------------------------------------
    
-   !=======================[YC DEV]=======================	
+   ! [YC DEV01 BEGIN] Continuous urban dimensions
    if (use_continuous_ucp) then
      ! manually set numurbl, nlevurb, nregions
      numurbl = 3
      nlevurb = 10
      nregions = 1
-   !=======================[YC DEV]=======================
    else	
 	 rcode = pio_openfile(pio_iosystem, pioid, pio_iotype, trim(datafname), pio_nowrite)
      ! Set numurbl, nlevurb and nregions
@@ -90,6 +99,7 @@ contains
      rcode = pio_inq_dimlen(pioid, dimid, nregions)
      call pio_closefile(pioid)
    end if
+   ! [YC DEV01 END]
   end subroutine mkurbanInit
   
 
@@ -130,6 +140,10 @@ contains
 
 	 ! local variables:
 	 type(ESMF_Mesh)        :: mesh_i
+	 ! [YC DEV03 BEGIN] Grid geometry handles
+	 type(ESMF_Grid)        :: grid_i
+	 type(ESMF_DistGrid)    :: distgrid_i
+	 ! [YC DEV03 END]
 	 type(file_desc_t)      :: pioid
 	 integer , allocatable  :: mask_i(:)
 	 real(r8), allocatable  :: frac_i(:)
@@ -158,18 +172,49 @@ contains
 
 	 ! Open input data file
 	 call ESMF_VMLogMemInfo("Before pio_openfile for "//trim(file_data_i))
-	 rcode = pio_openfile(pio_iosystem, pioid, pio_iotype, trim(file_data_i), pio_nowrite)
+	 ! [YC DEV05 BEGIN] Select continuous input backend
+	 if (use_continuous_ucp) then
+		 call mkpio_open_rawdata(trim(file_data_i), pioid, rc, iotype=PIO_IOTYPE_PNETCDF)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+	 else
+		 rcode = pio_openfile(pio_iosystem, pioid, pio_iotype, trim(file_data_i), pio_nowrite)
+	 end if
+	 ! [YC DEV05 END]
 	 call ESMF_VMLogMemInfo("After pio_openfile "//trim(file_data_i))
 
-	 ! Read in input mesh
-	 call ESMF_VMLogMemInfo("Before create mesh_i in "//trim(subname))
-	 mesh_i = ESMF_MeshCreate(filename=trim(file_mesh_i), fileformat=ESMF_FILEFORMAT_ESMFMESH, rc=rc)
-	 if (ChkErr(rc,__LINE__,u_FILE_u)) return
-	 call ESMF_VMLogMemInfo("After create mesh_i in "//trim(subname))
+	 ! [YC DEV04 BEGIN] Create or reuse the continuous source Grid
+	 if (use_continuous_ucp) then
+		 call ESMF_VMLogMemInfo("Before create grid_i in "//trim(subname))
+		 if (continuous_urban_grid_created) then
+			 if (trim(file_mesh_i) /= trim(continuous_urban_grid_filename)) then
+				 call shr_sys_abort('continuous urban Grid already created with a different SCRIP file')
+			 end if
+		 else
+			 continuous_urban_grid = ESMF_GridCreate(filename=trim(file_mesh_i), &
+				  fileformat=ESMF_FILEFORMAT_SCRIP, isSphere=.true., &
+				  addCornerStagger=.true., rc=rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+			 continuous_urban_grid_created = .true.
+			 continuous_urban_grid_filename = trim(file_mesh_i)
+		 end if
+		 grid_i = continuous_urban_grid
+		 call ESMF_GridGet(grid_i, distgrid=distgrid_i, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call ESMF_DistGridGet(distgrid_i, localDE=0, elementCount=ns_i, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call ESMF_VMLogMemInfo("After create grid_i in "//trim(subname))
+	 else
+		 ! Read in input mesh
+		 call ESMF_VMLogMemInfo("Before create mesh_i in "//trim(subname))
+		 mesh_i = ESMF_MeshCreate(filename=trim(file_mesh_i), fileformat=ESMF_FILEFORMAT_ESMFMESH, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call ESMF_VMLogMemInfo("After create mesh_i in "//trim(subname))
 
-	 ! Determine ns_i
-	 call ESMF_MeshGet(mesh_i, numOwnedElements=ns_i, rc=rc)
-	 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 ! Determine ns_i
+		 call ESMF_MeshGet(mesh_i, numOwnedElements=ns_i, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+	 end if
+	 ! [YC DEV04 END]
 
 	 ! Determine ns_o
 	 call ESMF_MeshGet(mesh_o, numOwnedElements=ns_o, rc=rc)
@@ -178,25 +223,40 @@ contains
 	 ! Get the landmask from the input data file and reset the mesh mask based on that
 	 allocate(frac_i(ns_i), stat=ier)
 	 if (ier/=0) call shr_sys_abort()
-	 allocate(mask_i(ns_i), stat=ier)
-	 if (ier/=0) call shr_sys_abort()
-	 call mkpio_get_rawdata(pioid, 'LANDMASK', mesh_i, frac_i, rc=rc)
-	 if (chkerr(rc,__LINE__,u_FILE_u)) return
-	 do ni = 1,ns_i
-		 if (frac_i(ni) > 0._r8) then
-			 mask_i(ni) = 1
-		 else
-			 mask_i(ni) = 0
-		 end if
-	 end do
-	 call ESMF_MeshSet(mesh_i, elementMask=mask_i, rc=rc)
-	 if (chkerr(rc,__LINE__,u_FILE_u)) return
+	 ! [YC DEV01 BEGIN] Read the urban land mask
+	 if (use_continuous_ucp) then
+		 call mkpio_get_rawdata(pioid, 'LANDMASK', grid_i, frac_i, rc=rc)
+		 if (chkerr(rc,__LINE__,u_FILE_u)) return
+	 else
+		 allocate(mask_i(ns_i), stat=ier)
+		 if (ier/=0) call shr_sys_abort()
+		 call mkpio_get_rawdata(pioid, 'LANDMASK', mesh_i, frac_i, rc=rc)
+		 if (chkerr(rc,__LINE__,u_FILE_u)) return
+		 do ni = 1,ns_i
+			 if (frac_i(ni) > 0._r8) then
+				 mask_i(ni) = 1
+			 else
+				 mask_i(ni) = 0
+			 end if
+		 end do
+		 call ESMF_MeshSet(mesh_i, elementMask=mask_i, rc=rc)
+		 if (chkerr(rc,__LINE__,u_FILE_u)) return
+	 end if
+	 ! [YC DEV01 END]
 
 	 ! Create a route handle between the input and output mesh
 	 if (.not. ESMF_RouteHandleIsCreated(routehandle_mkurban_nonorm)) then
 		 allocate(frac_o_mkurban_nonorm(ns_o))
-		 call create_routehandle_r8(mesh_i=mesh_i, mesh_o=mesh_o, norm_by_fracs=.false., &
-				routehandle=routehandle_mkurban_nonorm, frac_o=frac_o_mkurban_nonorm, rc=rc)
+		 ! [YC DEV03 BEGIN] Select Grid-to-Mesh fraction route
+		 if (use_continuous_ucp) then
+			 call create_routehandle_grid_to_mesh_r8(grid_i=grid_i, mesh_o=mesh_o, &
+				  norm_by_fracs=.false., routehandle=routehandle_mkurban_nonorm, &
+				  frac_o=frac_o_mkurban_nonorm, rc=rc)
+		 else
+			 call create_routehandle_r8(mesh_i=mesh_i, mesh_o=mesh_o, norm_by_fracs=.false., &
+				  routehandle=routehandle_mkurban_nonorm, frac_o=frac_o_mkurban_nonorm, rc=rc)
+		 end if
+		 ! [YC DEV03 END]
 		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		 call ESMF_VMLogMemInfo("After create routehandle in "//trim(subname))
 	 end if
@@ -205,7 +265,7 @@ contains
 	 ! - levels are the outermost dimension in pio reads
 	 ! - levels are the innermost dimension for esmf fields
 	 ! Input data is read into (ns_i,numurbl) array and then transferred to data_i(numurbl,ns_i)
-   !=======================[YC DEV]=======================
+   ! [YC DEV01 BEGIN] Read a single continuous urban-percentage field
    if (.not. use_continuous_ucp) then
     allocate(data_i(numurbl,ns_i),stat=ier)
     if (ier/=0) call shr_sys_abort()
@@ -213,33 +273,36 @@ contains
     if (ier/=0) call shr_sys_abort()
     call mkpio_get_rawdata(pioid, 'PCT_URBAN', mesh_i, data_i, rc=rc)
    else
+    ! Continuous PCT_URBAN has no density-class dimension.
     allocate(data_i(ns_i,1),stat=ier)
     if (ier/=0) call shr_sys_abort()
     allocate(data_o(ns_o,1),stat=ier)
     if (ier/=0) call shr_sys_abort()
-    call mkpio_get_rawdata(pioid, 'PCT_URBAN', mesh_i, data_i(:,1), rc=rc)
+    call mkpio_get_rawdata(pioid, 'PCT_URBAN', grid_i, data_i(:,1), rc=rc)
+    if (chkerr(rc,__LINE__,u_FILE_u)) return
+    where (frac_i <= 0._r8) data_i(:,1) = 0._r8
    end if
-   !=======================[YC DEV]=======================
+   ! [YC DEV01 END]
 	 if (chkerr(rc,__LINE__,u_FILE_u)) return
 	 call ESMF_VMLogMemInfo("After mkpio_getrawdata in "//trim(subname))
 
 	 ! Regrid input data to model resolution
 	 !
 	 ! Use a nonorm mapper because we're mapping a field expressed as % of the grid cell area
-   !=======================[YC DEV]=======================
+   ! [YC DEV01 BEGIN] Regrid continuous urban percentage
    if (.not. use_continuous_ucp) then
 	  call regrid_rawdata(mesh_i, mesh_o, routehandle_mkurban_nonorm, data_i, data_o, 1, numurbl, rc)
    else
     ! PCT_URBAN now is 1d not 2d
-    call regrid_rawdata(mesh_i, mesh_o, routehandle_mkurban_nonorm, data_i(:,1), data_o(:,1), rc)
+    call regrid_rawdata(grid_i, mesh_o, routehandle_mkurban_nonorm, data_i(:,1), data_o(:,1), rc)
    end if
-   !=======================[YC DEV]=======================
+   ! [YC DEV01 END]
    if (ChkErr(rc,__LINE__,u_FILE_u)) return
    call ESMF_VMLogMemInfo("After regrid_data for in "//trim(subname))
 
 	 ! Now Determine total % urban
 	 ! urbn_classes_gcell_o is % urban  of total grid cell area for each density class
-   !=======================[YC DEV]=======================
+   ! [YC DEV01 BEGIN] Assign total urban cover to density class 3
    
    allocate(urban_classes_gcell_o(ns_o, numurbl), stat=ier)
    if (ier/=0) call shr_sys_abort()
@@ -267,7 +330,7 @@ contains
     end if
   enddo 
 
-   !=======================[YC DEV]=======================
+   ! [YC DEV01 END]
   
 	! Determine urban_classes_o
 	! Make percent urban on output grid, given percent urban on input grid
@@ -301,11 +364,10 @@ contains
 		 write (ndiag,'(a)') 'Successfully made %urban'
 	 end if
 
-   !=======================[YC DEV]=======================
+   ! [YC DEV01 BEGIN] Bypass categorical region lookup
    if (use_continuous_ucp) then
     if (root_task) write(ndiag,*) 'YC: continuous mode -> skipping urban region detection'
    else
-   !=======================[YC DEV]=======================
     ! ------------------------------------------------------
     ! Read in region field
     ! ------------------------------------------------------
@@ -375,9 +437,8 @@ contains
     if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
 
    end if
-    !=======================[YC DEV]=======================
     if (allocated(frac_i)) deallocate(frac_i)
-	!=======================[YC DEV]=======================
+	! [YC DEV01 END]
     ! Close the file
     call pio_closefile(pioid)
 
@@ -390,8 +451,14 @@ contains
       call ESMF_RouteHandleDestroy(routehandle_mkurban_nonorm, nogarbage = .true., rc=rc)
       if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
     end if
-    call ESMF_MeshDestroy(mesh_i, nogarbage = .true., rc=rc)
-    if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    ! [YC DEV04 BEGIN] Preserve the Grid for UCP generation
+    if (use_continuous_ucp) then
+      call ESMF_VMLogMemInfo("Preserving continuous urban grid for mkurbanpar")
+    else
+      call ESMF_MeshDestroy(mesh_i, nogarbage = .true., rc=rc)
+      if (chkerr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    end if
+    ! [YC DEV04 END]
     call ESMF_VMLogMemInfo("after destroy operation in "//trim(subname))
   
   end subroutine mkurban
@@ -485,8 +552,10 @@ contains
   end subroutine normalize_urbn_by_tot
 
   !===============================================================
+  ! [YC DEV06 BEGIN] Return UCP status to the caller
   subroutine mkurbanpar(datfname_i, pioid_o, mesh_o, &
-		 region_o, urban_classes_gcell_o, urban_skip_abort_on_invalid_data_check)
+		 region_o, urban_classes_gcell_o, urban_skip_abort_on_invalid_data_check, rc)
+  ! [YC DEV06 END]
 	 !
 	 ! Make Urban Parameter data using the information from region_o input
 	 !
@@ -506,6 +575,9 @@ contains
 	 real(r8)          , intent(in)    :: urban_classes_gcell_o(:,:) ! output grid: percent urban in each density class
 																						  ! (% of total grid cell area) (dimensions: ns_o, numurbl)
 	 logical           , intent(in)    :: urban_skip_abort_on_invalid_data_check
+	 ! [YC DEV06 BEGIN] UCP return status
+	 integer           , intent(out)   :: rc                          ! error status
+	 ! [YC DEV06 END]
 
 	 ! local variables
 	 ! Type to store information about each urban parameter
@@ -518,6 +590,10 @@ contains
 	 real(r8), allocatable :: data_scalar_o(:,:)   ! output array for parameters with no extra dimensions
 	 real(r8), allocatable :: data_rad_o(:,:,:,:)  ! output array for parameters dimensioned by numrad & numsolar
 	 real(r8), allocatable :: data_levurb_o(:,:,:) ! output array for parameters dimensioned by nlevurb
+	 ! [YC DEV05 BEGIN] UCP batch buffers
+	 real(r8), allocatable :: data_2d_batch_o(:,:,:)
+	 character(len=32), allocatable :: batch_varnames(:)
+	 ! [YC DEV05 END]
 	 integer , allocatable :: unity_dens_o(:,:)    ! artificial density indices
 	 integer               :: nlevurb_i            ! input  grid: number of urban vertical levels
 	 integer               :: numsolar_i           ! input  grid: number of solar type (DIR/DIF)
@@ -528,13 +604,39 @@ contains
 	 type(io_desc_t)       :: pio_iodesc
 	 integer               :: pio_vartype
 	 integer               :: dimid
-	 integer               :: ier, rcode, rc       ! error status
+	 integer               :: ier, rcode           ! error status
 	 character(len=cs)     :: varname              ! variable name
 	 integer               :: xtype                ! external type
-   !=======================[YC DEV]=======================
-   real(r8), allocatable :: base2d(:,:)          ! (ns_o, numurbl)
-   real(r8), allocatable :: base3d(:,:,:)        ! (ns_o, numurbl, nlevurb)
-   !=======================[YC DEV]=======================
+   ! [YC DEV04 BEGIN] Shared source fields and cached denominators
+   type(ESMF_Grid) :: grid_i
+   type(ESMF_DistGrid) :: distgrid_i
+   type(ESMF_RouteHandle) :: routehandle_continuous
+   real(r8), allocatable :: landmask_i(:)
+   real(r8), allocatable :: wtlunit_roof_i(:)
+   real(r8), allocatable :: wtroad_perv_i(:)
+   real(r8), allocatable :: canyon_hwr_i(:)
+   real(r8), allocatable :: pct_urban_i(:)
+   real(r8), allocatable :: lambda_w_i(:)
+   real(r8), allocatable, target :: weight_frac_o(:)
+   real(r8), allocatable, target :: weight_roof_o(:)
+   real(r8), allocatable, target :: weight_improad_o(:)
+   real(r8), allocatable, target :: weight_perroad_o(:)
+   real(r8), allocatable, target :: weight_wall_o(:)
+   integer :: ns_i
+   type(var_desc_t) :: pio_varid_grid_2d
+   type(io_desc_t) :: pio_iodesc_grid_2d
+   integer :: pio_vartype_grid_2d
+   integer :: pio_dimlens_grid_2d(2)
+   logical :: pio_iodesc_grid_2d_created
+   ! [YC DEV04 END]
+   ! [YC DEV06 BEGIN] Cached scalar output descriptors and flush state
+   type(io_desc_t) :: pio_iodesc_scalar_real
+   type(io_desc_t) :: pio_iodesc_scalar_int
+   logical :: pio_iodesc_scalar_real_created
+   logical :: pio_iodesc_scalar_int_created
+   integer, parameter :: continuous_scalar_sync_group_size = 3
+   integer :: continuous_scalar_writes_pending
+   ! [YC DEV06 END]
 		
 
 	 ! information on extra dimensions for lookup tables greater than 2-d:
@@ -593,6 +695,14 @@ contains
 	 character(len=*), parameter :: subname = 'mkurbanpar'
 	 !-----------------------------------------------------------------------
 
+	 ! [YC DEV06 BEGIN] Initialize PIO lifecycle state
+	 rc = ESMF_SUCCESS
+	 pio_iodesc_grid_2d_created = .false.
+	 pio_iodesc_scalar_real_created = .false.
+	 pio_iodesc_scalar_int_created = .false.
+	 continuous_scalar_writes_pending = 0
+	 ! [YC DEV06 END]
+
 	 if (root_task) then
 		 write (ndiag,'(a)') 'Attempting to make Urban Parameters .....'
 	 end if
@@ -615,21 +725,42 @@ contains
 	 if (root_task) then
 		 write (ndiag,'(a)') 'Opening input urban parameter file: '//trim(datfname_i)
 	 end if
-	 rcode = pio_openfile(pio_iosystem, pioid_i, pio_iotype, trim(datfname_i), pio_nowrite)
-	 !=======================[YC DEV]=======================
+	 ! [YC DEV02 BEGIN] Continuous UCP input dimensions
 	 if (use_continuous_ucp) then
+		! [YC DEV05 BEGIN] Open CDF5 input with PnetCDF
+		call mkpio_open_rawdata(trim(datfname_i), pioid_i, rc, iotype=PIO_IOTYPE_PNETCDF)
+		if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		! [YC DEV05 END]
 		nlevurb_i = nlevurb
 		numsolar_i = numsolar
 		numrad_i = numrad
 	 else
+		! [YC DEV06 BEGIN] Propagate input metadata errors
+		rcode = pio_openfile(pio_iosystem, pioid_i, pio_iotype, trim(datfname_i), pio_nowrite)
+		! Propagate PIO errors immediately.
+		call mkpio_check_pio_status(rcode, "opening urban parameter file "//trim(datfname_i), rc)
+		if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		rcode = pio_inq_dimid(pioid_i, 'nlevurb', dimid)
+		call mkpio_check_pio_status(rcode, "inquiring nlevurb dimension", rc)
+		if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		rcode = pio_inq_dimlen(pioid_i, dimid, nlevurb_i)
+		call mkpio_check_pio_status(rcode, "inquiring nlevurb length", rc)
+		if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		rcode = pio_inq_dimid(pioid_i, 'numsolar', dimid)
+		call mkpio_check_pio_status(rcode, "inquiring numsolar dimension", rc)
+		if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		rcode = pio_inq_dimlen(pioid_i, dimid, numsolar_i)
+		call mkpio_check_pio_status(rcode, "inquiring numsolar length", rc)
+		if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		rcode = pio_inq_dimid(pioid_i, 'numrad', dimid)
+		call mkpio_check_pio_status(rcode, "inquiring numrad dimension", rc)
+		if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		rcode = pio_inq_dimlen(pioid_i, dimid, numrad_i)
+		call mkpio_check_pio_status(rcode, "inquiring numrad length", rc)
+		if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		! [YC DEV06 END]
 	 end if
-	 !=======================[YC DEV]=======================
+	 ! [YC DEV02 END]
 
 	 if (nlevurb_i /= nlevurb) then
 		 write(6,*)'MKURBANPAR: parameter nlevurb= ',nlevurb, &
@@ -646,6 +777,73 @@ contains
 				'does not equal input dataset numrad= ',numrad_i
 		 call shr_sys_abort()
 	 endif
+
+	 ! [YC DEV04 BEGIN] Reuse Grid, common fields, route and denominators
+	 if (use_continuous_ucp) then
+		 call ESMF_VMLogMemInfo("Before reuse continuous urban grid in "//trim(subname))
+		 if (continuous_urban_grid_created) then
+			 if (trim(mksrf_furban_cont_ucp_mesh) /= trim(continuous_urban_grid_filename)) then
+				 call shr_sys_abort('continuous UCP SCRIP file differs from cached urban Grid file')
+			 end if
+		 else
+			 continuous_urban_grid = ESMF_GridCreate(filename=trim(mksrf_furban_cont_ucp_mesh), &
+				  fileformat=ESMF_FILEFORMAT_SCRIP, isSphere=.true., &
+				  addCornerStagger=.true., rc=rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+			 continuous_urban_grid_created = .true.
+			 continuous_urban_grid_filename = trim(mksrf_furban_cont_ucp_mesh)
+		 end if
+		 grid_i = continuous_urban_grid
+		 call ESMF_GridGet(grid_i, distgrid=distgrid_i, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call ESMF_DistGridGet(distgrid_i, localDE=0, elementCount=ns_i, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call ESMF_VMLogMemInfo("After reuse continuous urban grid in "//trim(subname))
+
+		 ! Reuse one source decomposition for all continuous 2-D reads.
+		 call mkpio_iodesc_rawdata_grid(grid_i, 'LANDMASK', pioid_i, pio_varid_grid_2d, &
+			  pio_vartype_grid_2d, pio_iodesc_grid_2d, rc, expected_nlev=1, &
+			  spatial_dimlens=pio_dimlens_grid_2d)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 pio_iodesc_grid_2d_created = .true.
+
+		 allocate(landmask_i(ns_i), wtlunit_roof_i(ns_i), wtroad_perv_i(ns_i), &
+			  canyon_hwr_i(ns_i), pct_urban_i(ns_i), lambda_w_i(ns_i), stat=ier)
+		 if (ier /= 0) call shr_sys_abort('mkurbanpar continuous input allocation error')
+		 call mkpio_get_rawdata_grid_cached(pioid_i, 'LANDMASK', pio_iodesc_grid_2d, &
+			  pio_vartype_grid_2d, pio_dimlens_grid_2d, landmask_i, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call mkpio_get_rawdata_grid_cached(pioid_i, 'WTLUNIT_ROOF', pio_iodesc_grid_2d, &
+			  pio_vartype_grid_2d, pio_dimlens_grid_2d, wtlunit_roof_i, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call mkpio_get_rawdata_grid_cached(pioid_i, 'WTROAD_PERV', pio_iodesc_grid_2d, &
+			  pio_vartype_grid_2d, pio_dimlens_grid_2d, wtroad_perv_i, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call mkpio_get_rawdata_grid_cached(pioid_i, 'CANYON_HWR', pio_iodesc_grid_2d, &
+			  pio_vartype_grid_2d, pio_dimlens_grid_2d, canyon_hwr_i, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call mkpio_get_rawdata_grid_cached(pioid_i, 'PCT_URBAN', pio_iodesc_grid_2d, &
+			  pio_vartype_grid_2d, pio_dimlens_grid_2d, pct_urban_i, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 where (landmask_i <= 0._r8)
+			 wtlunit_roof_i = 0._r8
+			 wtroad_perv_i = 0._r8
+			 canyon_hwr_i = 0._r8
+			 pct_urban_i = 0._r8
+		 end where
+		 lambda_w_i = 2._r8 * canyon_hwr_i * (1._r8 - wtlunit_roof_i)
+
+		 call create_routehandle_grid_to_mesh_r8(grid_i=grid_i, mesh_o=mesh_o, &
+			  norm_by_fracs=.true., routehandle=routehandle_continuous, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call ESMF_VMLogMemInfo("After create continuous urban routehandle in "//trim(subname))
+
+		 call cache_continuous_ucp_denominators(rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call ESMF_VMLogMemInfo("After cache continuous UCP denominators in "//trim(subname))
+	 end if
+	 ! [YC DEV04 END]
 
 	 ! Create an array that will hold the density indices
 	 ! In a given grid cell, we output parameter values for all density classes, for the
@@ -666,36 +864,43 @@ contains
 	 data_scalar_o(:,:) = 0._r8
 	 if (ier /= 0) call shr_sys_abort('mkurbanpar allocation error')
 
-	 do p = 1, size(params_scalar)
-		 !=======================[YC DEV]=======================
-		 if (use_continuous_ucp) then
-			 write(*,'(A)') 'YC DEBUG: CALL NEW CONT UCP SUBROUTINE'
-       call read_agg_continuous_ucps(mksrf_furban_cont_ucp_mesh, mksrf_furban_cont_ucp, &
-			  mesh_o, params_scalar(p)%name, data2d_o=data_scalar_o, rc=rc)
-		 !=======================[YC DEV]=======================
-		 else
-			 ! get variable output (data_scalar_o)
+	 ! [YC DEV05 BEGIN] Dispatch scalar batches
+	 if (use_continuous_ucp) then
+		 do p = 1, size(params_scalar)
+			 if (trim(params_scalar(p)%name) == 'WIND_HGT_CANYON') cycle
+			 if (trim(params_scalar(p)%name) == 'HT_ROOF') then
+				 call process_continuous_scalar_batch((/6, 10/), rc=rc)
+			 else
+				 call process_continuous_scalar_batch((/p/), rc=rc)
+			 end if
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 end do
+	 else
+		 do p = 1, size(params_scalar)
 			 call lookup_and_check_err(pioid_i, params_scalar(p)%name, params_scalar(p)%fill_val, &
 					params_scalar(p)%check_invalid, urban_skip_abort_on_invalid_data_check, &
 					data_scalar_o, n_extra_dims = 0)
+			 call write_scalar_ucp(params_scalar(p), rc=rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 end do
 		 end if
-
-		 ! get io descriptor for variable output, write out variable and free memory for io descriptor
-		 call mkpio_iodesc_output(pioid_o, mesh_o, params_scalar(p)%name, pio_iodesc, rc)
-		 if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in generating an iodesc for '//&
-				trim(params_scalar(p)%name))
-		 rcode = pio_inq_varid(pioid_o, params_scalar(p)%name, pio_varid)
-		 rcode = pio_inq_vartype(pioid_o, pio_varid, pio_vartype)
-		 if (pio_vartype == PIO_INT) then
-			 allocate(idata_scalar_o(ns_o, numurbl))
-			 idata_scalar_o(:,:) = int(data_scalar_o)
-			 call pio_write_darray(pioid_o, pio_varid, pio_iodesc, idata_scalar_o(:,:), rcode)
-			 deallocate(idata_scalar_o)
-		 else
-			 call pio_write_darray(pioid_o, pio_varid, pio_iodesc, data_scalar_o(:,:), rcode)
+		 ! [YC DEV05 END]
+		 ! [YC DEV06 BEGIN] Flush scalar output before freeing descriptors
+		 if (use_continuous_ucp) then
+			 call flush_continuous_scalar_ucps()
+			 if (pio_iodesc_scalar_real_created) then
+				 call pio_freedecomp(pioid_o, pio_iodesc_scalar_real)
+				 pio_iodesc_scalar_real_created = .false.
+			 end if
+			 if (pio_iodesc_scalar_int_created) then
+				 call pio_freedecomp(pioid_o, pio_iodesc_scalar_int)
+				 pio_iodesc_scalar_int_created = .false.
+			 end if
 		 end if
-		 call pio_freedecomp(pioid_o, pio_iodesc)
-	 end do
+		 ! [YC DEV06 END]
+		 ! [YC DEV04 BEGIN] Release the no-longer-needed canyon field
+		 if (use_continuous_ucp .and. allocated(canyon_hwr_i)) deallocate(canyon_hwr_i)
+	 ! [YC DEV04 END]
 
 	 deallocate(data_scalar_o)
 
@@ -710,31 +915,33 @@ contains
 	 extra_dims(1)%name = 'numrad'
 	 extra_dims(2)%name = 'numsolar'
 
-	 !=======================[YC DEV]=======================
+	 ! [YC DEV02 BEGIN] Populate radiative output dimensions
+	 ! [YC DEV05 BEGIN] Batch radiative source fields
+	 if (use_continuous_ucp) then
+		 allocate(data_2d_batch_o(ns_o, numurbl, size(params_rad)), &
+			  batch_varnames(size(params_rad)), stat=ier)
+		 if (ier /= 0) call shr_sys_abort('mkurbanpar radiative batch allocation error')
+		 do p = 1, size(params_rad)
+			 batch_varnames(p) = params_rad(p)%name
+		 end do
+		 call read_agg_continuous_ucps_2d_batch(batch_varnames, data_2d_batch_o, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+	 end if
+	 ! [YC DEV05 END]
+
 	 do p = 1, size(params_rad)
 	 if (use_continuous_ucp) then
-      write(*,'(A)') 'YC DEBUG: CALL NEW CONT UCP SUBROUTINE'
-      if (allocated(base2d)) deallocate(base2d)
-      allocate(base2d(ns_o, numurbl), stat=ier); if (ier /= 0) call shr_sys_abort()
-
-      ! 1) compute the per-cell, per-class values ONCE for this variable
-      call read_agg_continuous_ucps( mksrf_furban_cont_ucp_mesh, mksrf_furban_cont_ucp, &
-          mesh_o, trim(params_rad(p)%name), data2d_o=base2d, rc=rc )
-      if (ChkErr(rc,__LINE__,u_FILE_u)) return
-
-      ! 2) replicate across numrad and numsolar (values are constant across these dims)
+      ! Replicate across numrad and numsolar (values are constant across these dims)
       if (numrad > 0 .and. numsolar > 0) then
         do m = 1, numsolar
           do n = 1, numrad
             ! data_rad_o is (ns_o, numurbl, numrad, numsolar)
-            data_rad_o(:,:,n,m) = base2d
+            data_rad_o(:,:,n,m) = data_2d_batch_o(:,:,p)
           end do
         end do
       end if
 
-    deallocate(base2d)
   else
-    !=======================[YC DEV]=======================
 	! Get variable output (data_rad_o)
 	do m = 1,numsolar
 		extra_dims(2)%val = m
@@ -760,14 +967,30 @@ contains
 			 varname = trim(params_rad(p)%name)//trim(solar_suffix(m))
 
 			 ! get io descriptor for variable output, write out variable and free memory for io descriptor
+			 ! [YC DEV06 BEGIN] Check radiative output status
 			 call mkpio_iodesc_output(pioid_o, mesh_o, varname, pio_iodesc, rc)
-			 if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in generating an iodesc for '//&
-					trim(params_rad(p)%name))
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 			 rcode = pio_inq_varid(pioid_o, varname, pio_varid)
+			 ! Propagate PIO errors immediately.
+			 call mkpio_check_pio_status(rcode, "inquiring output variable "//trim(varname), rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 			 call pio_write_darray(pioid_o, pio_varid, pio_iodesc, data_rad_o(:,:,:,m), rcode)
+			 call mkpio_check_pio_status(rcode, "writing output variable "//trim(varname), rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 			 call pio_freedecomp(pioid_o, pio_iodesc)
+			 ! [YC DEV06 END]
 		 end do
 	 end do
+	 if (allocated(data_2d_batch_o)) deallocate(data_2d_batch_o)
+	 if (allocated(batch_varnames)) deallocate(batch_varnames)
+	 ! [YC DEV04 BEGIN] Release the cached scalar input decomposition
+	 ! Reuse the source decomposition through all continuous 2-D reads.
+	 if (use_continuous_ucp .and. pio_iodesc_grid_2d_created) then
+		 call pio_freedecomp(pioid_i, pio_iodesc_grid_2d)
+		 pio_iodesc_grid_2d_created = .false.
+	 end if
+	 ! [YC DEV04 END]
+	 ! [YC DEV02 END]
 
 	 deallocate(data_rad_o)
 	 deallocate(extra_dims)
@@ -783,18 +1006,10 @@ contains
 	 extra_dims(1)%name = 'nlevurb'
 
 	 do p = 1, size(params_levurb)
-   !=======================[YC DEV]=======================
+   ! [YC DEV02 BEGIN] Select continuous thermal aggregation
 	 	if (use_continuous_ucp) then
-        write(*,'(A)') 'YC DEBUG: CALL NEW CONT UCP SUBROUTINE'
-        if (allocated(base3d)) deallocate(base3d)
-        allocate(base3d(ns_o, numurbl, nlevurb), stat=ier); if (ier /= 0) call shr_sys_abort()
-
-        ! 1) compute the per-cell, per-class values ONCE for this variable
-        call read_agg_continuous_ucps( mksrf_furban_cont_ucp_mesh, mksrf_furban_cont_ucp, &
-            mesh_o, trim(params_levurb(p)%name), data3d_o=base3d, rc=rc)
+        call read_agg_continuous_ucps_levurb_one(params_levurb(p)%name, data_levurb_o, rc=rc)
         if (ChkErr(rc,__LINE__,u_FILE_u)) return
-        data_levurb_o = base3d
-        deallocate(base3d)
 	  else
 		 do n = 1,nlevurb
 			 extra_dims(1)%val = n
@@ -804,15 +1019,23 @@ contains
 					n_extra_dims=1, extra_dims=extra_dims)
 		 end do
     end if
-   !=======================[YC DEV]=======================
+   ! [YC DEV02 END]
 
+		 ! [YC DEV06 BEGIN] Write thermal output and check PIO status
 		 ! get io descriptor for variable output, write out variable and free memory for io descriptor
 		 call mkpio_iodesc_output(pioid_o, mesh_o, params_levurb(p)%name, pio_iodesc, rc)
-		 if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort('error in generating an iodesc for '//&
-				trim(params_levurb(p)%name))
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		 rcode = pio_inq_varid(pioid_o, params_levurb(p)%name, pio_varid)
+		 ! Propagate PIO errors immediately.
+		 call mkpio_check_pio_status(rcode, "inquiring output variable "// &
+			  trim(params_levurb(p)%name), rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		 call pio_write_darray(pioid_o, pio_varid, pio_iodesc, data_levurb_o(:,:,:), rcode)
+		 call mkpio_check_pio_status(rcode, "writing output variable "// &
+			  trim(params_levurb(p)%name), rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 		 call pio_freedecomp(pioid_o, pio_iodesc)
+		 ! [YC DEV06 END]
 	 end do
 
 	 deallocate(data_levurb_o)
@@ -820,6 +1043,28 @@ contains
 
 	 ! Close input data file
 	 call pio_closefile(pioid_i)
+
+	 ! [YC DEV04 BEGIN] Release shared urban resources
+	 if (use_continuous_ucp) then
+		 call ESMF_RouteHandleDestroy(routehandle_continuous, nogarbage=.true., rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+		 call ESMF_GridDestroy(continuous_urban_grid, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+		 continuous_urban_grid_created = .false.
+		 continuous_urban_grid_filename = ' '
+		 if (allocated(landmask_i)) deallocate(landmask_i)
+		 if (allocated(wtlunit_roof_i)) deallocate(wtlunit_roof_i)
+		 if (allocated(wtroad_perv_i)) deallocate(wtroad_perv_i)
+		 if (allocated(canyon_hwr_i)) deallocate(canyon_hwr_i)
+		 if (allocated(pct_urban_i)) deallocate(pct_urban_i)
+		 if (allocated(lambda_w_i)) deallocate(lambda_w_i)
+		 if (allocated(weight_frac_o)) deallocate(weight_frac_o)
+		 if (allocated(weight_roof_o)) deallocate(weight_roof_o)
+		 if (allocated(weight_improad_o)) deallocate(weight_improad_o)
+		 if (allocated(weight_perroad_o)) deallocate(weight_perroad_o)
+		 if (allocated(weight_wall_o)) deallocate(weight_wall_o)
+	 end if
+	 ! [YC DEV04 END]
 
 	 if (root_task) then
 		 write (ndiag,'(a)') 'Successfully made Urban Parameters'
@@ -912,43 +1157,435 @@ contains
 		end do
 	 end subroutine lookup_and_check_err
 
-	 ! =================================[YC DEV]================================
-	 subroutine read_agg_continuous_ucps(file_mesh_i, file_data_i, &
-      mesh_o, var_src, data2d_o, data3d_o, rc)
+	 ! [YC DEV05 BEGIN] Aggregate and stage a scalar batch
+	 subroutine process_continuous_scalar_batch(param_indices, rc)
+		 integer, intent(in)  :: param_indices(:)
+		 integer, intent(out) :: rc
+
+		 integer :: batch_pos, param_idx
+		 integer :: ier
+		 character(len=32), allocatable :: scalar_varnames(:)
+		 real(r8), allocatable :: scalar_batch_o(:,:,:)
+
+		 rc = ESMF_SUCCESS
+		 allocate(scalar_batch_o(ns_o, numurbl, size(param_indices)), &
+			 scalar_varnames(size(param_indices)), stat=ier)
+		 if (ier /= 0) call shr_sys_abort('process_continuous_scalar_batch allocation error')
+
+		 do batch_pos = 1, size(param_indices)
+			 param_idx = param_indices(batch_pos)
+			 scalar_varnames(batch_pos) = params_scalar(param_idx)%name
+		 end do
+
+		 call read_agg_continuous_ucps_2d_batch(scalar_varnames, scalar_batch_o, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 do batch_pos = 1, size(param_indices)
+			 param_idx = param_indices(batch_pos)
+			 data_scalar_o = scalar_batch_o(:,:,batch_pos)
+			 if (root_task) write(ndiag,'(a,a)') 'Writing continuous scalar UCP: ', &
+				 trim(params_scalar(param_idx)%name)
+			 call write_scalar_ucp(params_scalar(param_idx), rc=rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+			 if (root_task) write(ndiag,'(a,a)') 'Successfully wrote continuous scalar UCP: ', &
+				 trim(params_scalar(param_idx)%name)
+		 end do
+
+		 deallocate(scalar_batch_o, scalar_varnames)
+	 end subroutine process_continuous_scalar_batch
+	 ! [YC DEV05 END]
+
+	 ! [YC DEV06 BEGIN] Write scalar UCPs and flush bounded groups
+	 subroutine write_scalar_ucp(param_info, rc)
+		 type(param), intent(in) :: param_info
+		 integer    , intent(out) :: rc
+
+		 integer, allocatable :: idata_o(:,:)
+		 type(var_desc_t) :: pio_varid_local
+		 type(io_desc_t)  :: pio_iodesc_local
+		 integer :: pio_vartype_local
+		 integer :: rcode_local
+
+		 rc = ESMF_SUCCESS
+		 ! Propagate PIO errors immediately.
+		 rcode_local = pio_inq_varid(pioid_o, param_info%name, pio_varid_local)
+		 call mkpio_check_pio_status(rcode_local, "inquiring output variable "// &
+			 trim(param_info%name), rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 rcode_local = pio_inq_vartype(pioid_o, pio_varid_local, pio_vartype_local)
+		 call mkpio_check_pio_status(rcode_local, "inquiring output type for "// &
+			 trim(param_info%name), rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 if (.not. use_continuous_ucp) then
+			 call mkpio_iodesc_output(pioid_o, mesh_o, param_info%name, pio_iodesc_local, rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 end if
+
+		 if (pio_vartype_local == PIO_INT) then
+			 if (use_continuous_ucp .and. .not. pio_iodesc_scalar_int_created) then
+				 ! Reuse the integer scalar output decomposition.
+				 call mkpio_iodesc_output(pioid_o, mesh_o, param_info%name, &
+					  pio_iodesc_scalar_int, rc)
+				 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+				 pio_iodesc_scalar_int_created = .true.
+			 end if
+			 allocate(idata_o(ns_o, numurbl))
+			 idata_o(:,:) = int(data_scalar_o)
+			 if (use_continuous_ucp) then
+				 call pio_write_darray(pioid_o, pio_varid_local, pio_iodesc_scalar_int, &
+					  idata_o(:,:), rcode_local)
+			 else
+				 call pio_write_darray(pioid_o, pio_varid_local, pio_iodesc_local, &
+					  idata_o(:,:), rcode_local)
+			 end if
+			 deallocate(idata_o)
+		 else if (pio_vartype_local == PIO_REAL .or. pio_vartype_local == PIO_DOUBLE) then
+			 if (use_continuous_ucp .and. .not. pio_iodesc_scalar_real_created) then
+				 ! Reuse the real scalar output decomposition.
+				 call mkpio_iodesc_output(pioid_o, mesh_o, param_info%name, &
+					  pio_iodesc_scalar_real, rc)
+				 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+				 pio_iodesc_scalar_real_created = .true.
+			 end if
+			 if (use_continuous_ucp) then
+				 call pio_write_darray(pioid_o, pio_varid_local, pio_iodesc_scalar_real, &
+					  data_scalar_o(:,:), rcode_local)
+			 else
+				 call pio_write_darray(pioid_o, pio_varid_local, pio_iodesc_local, &
+					  data_scalar_o(:,:), rcode_local)
+			 end if
+		 else
+			 call ESMF_LogWrite("Unsupported scalar output type for "//trim(param_info%name), &
+				 ESMF_LOGMSG_ERROR)
+			 rc = ESMF_FAILURE
+			 return
+		 end if
+
+		 call mkpio_check_pio_status(rcode_local, "writing output variable "// &
+			 trim(param_info%name), rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 if (use_continuous_ucp) then
+			 continuous_scalar_writes_pending = continuous_scalar_writes_pending + 1
+			 ! Bound buffered writes while retaining scalar decompositions.
+			 if (continuous_scalar_writes_pending >= continuous_scalar_sync_group_size) then
+				 call flush_continuous_scalar_ucps()
+			 end if
+		 end if
+
+		 if (.not. use_continuous_ucp) call pio_freedecomp(pioid_o, pio_iodesc_local)
+	 end subroutine write_scalar_ucp
+
+	 subroutine flush_continuous_scalar_ucps()
+		 if (continuous_scalar_writes_pending == 0) return
+
+		 if (root_task) then
+			 write(ndiag,'(a,i0)') 'Flushing continuous scalar UCP group: ', &
+				  continuous_scalar_writes_pending
+			 flush(ndiag)
+		 end if
+
+		 call pio_syncfile(pioid_o)
+
+		 if (root_task) then
+			 write(ndiag,'(a,i0)') 'Successfully flushed continuous scalar UCP group: ', &
+				  continuous_scalar_writes_pending
+			 flush(ndiag)
+		 end if
+		 continuous_scalar_writes_pending = 0
+	 end subroutine flush_continuous_scalar_ucps
+	 ! [YC DEV06 END]
+
+	 ! [YC DEV04 BEGIN] Cache the five facet denominators
+	 subroutine cache_continuous_ucp_denominators(rc)
+		 integer, intent(out) :: rc
+		 real(r8), allocatable :: weight_i(:)
+		 integer :: ier
+		 character(len=*), parameter :: cache_subname = 'cache_continuous_ucp_denominators'
+
+		 rc = ESMF_SUCCESS
+
+		 allocate(weight_i(ns_i), weight_frac_o(ns_o), weight_roof_o(ns_o), &
+			  weight_improad_o(ns_o), weight_perroad_o(ns_o), weight_wall_o(ns_o), stat=ier)
+		 if (ier /= 0) call shr_sys_abort(cache_subname//' allocation error')
+
+		 weight_i = pct_urban_i
+		 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, weight_i, weight_frac_o, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 weight_i = pct_urban_i * wtlunit_roof_i
+		 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, weight_i, weight_roof_o, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 weight_i = pct_urban_i * (1._r8-wtlunit_roof_i) * (1._r8-wtroad_perv_i)
+		 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, weight_i, weight_improad_o, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 weight_i = pct_urban_i * wtroad_perv_i
+		 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, weight_i, weight_perroad_o, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 weight_i = pct_urban_i * lambda_w_i
+		 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, weight_i, weight_wall_o, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 deallocate(weight_i)
+	 end subroutine cache_continuous_ucp_denominators
+	 ! [YC DEV04 END]
+
+	 ! [YC DEV05 BEGIN] Aggregate a batch of spatial UCPs
+	 subroutine read_agg_continuous_ucps_2d_batch(var_src, data2d_o, rc)
+		 character(len=*), intent(in)  :: var_src(:)
+		 real(r8)        , intent(out) :: data2d_o(:,:,:)
+		 integer         , intent(out) :: rc
+
+		 integer :: i, j, k, nactive, active_idx
+		 integer :: ht_roof_idx, wind_hgt_idx
+		 integer :: ier
+		 real(r8), allocatable :: param2d_i(:)
+		 real(r8), allocatable :: numer_i(:,:)
+		 real(r8), allocatable :: numer_o(:,:)
+		 integer , allocatable :: active_to_var(:)
+		 real(r8), pointer :: weight_o(:) => null()
+		 character(len=*), parameter :: batch_subname = 'read_agg_continuous_ucps_2d_batch'
+
+		 rc = ESMF_SUCCESS
+		 data2d_o = 0._r8
+		 ht_roof_idx = 0
+		 wind_hgt_idx = 0
+		 nactive = 0
+
+		 do i = 1, size(var_src)
+			 select case (trim(var_src(i)))
+			 case ('HT_ROOF')
+				 ht_roof_idx = i
+				 ! Aggregate HT_ROOF before deriving WIND_HGT_CANYON.
+				 nactive = nactive + 1
+			 case ('WIND_HGT_CANYON')
+				 wind_hgt_idx = i
+			 case default
+				 nactive = nactive + 1
+			 end select
+		 end do
+		 if (wind_hgt_idx > 0 .and. ht_roof_idx == 0) then
+			 call shr_sys_abort(batch_subname//' requires HT_ROOF to derive WIND_HGT_CANYON')
+		 end if
+
+		 if (root_task) then
+			 write(ndiag,*)
+			 write(ndiag,'(1x,80a1)') ('=',k=1,80)
+			 write(ndiag,*)
+			 write(ndiag,'(a,i0)') 'Attempting to make batched continuous 2D UCPs: ', size(var_src)
+		 end if
+
+		 if (nactive > 0) then
+			 allocate(param2d_i(ns_i), numer_i(nactive, ns_i), numer_o(nactive, ns_o), &
+				  active_to_var(nactive), stat=ier)
+			 if (ier /= 0) call shr_sys_abort(batch_subname//' allocation error')
+
+			 active_idx = 0
+			 do i = 1, size(var_src)
+				 if (trim(var_src(i)) == 'WIND_HGT_CANYON') cycle
+				 active_idx = active_idx + 1
+				 active_to_var(active_idx) = i
+
+				 select case (trim(var_src(i)))
+				 case ('CANYON_HWR')
+					 param2d_i = canyon_hwr_i
+				 case ('WTLUNIT_ROOF')
+					 param2d_i = wtlunit_roof_i
+				 case ('WTROAD_PERV')
+					 param2d_i = wtroad_perv_i
+				 case default
+					 call mkpio_get_rawdata_grid_cached(pioid_i, trim(var_src(i)), &
+						  pio_iodesc_grid_2d, pio_vartype_grid_2d, pio_dimlens_grid_2d, &
+						  param2d_i, rc)
+					 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+				 end select
+				 where (landmask_i <= 0._r8) param2d_i = 0._r8
+
+				 select case (ucp_facet(trim(var_src(i))))
+				 case ('FRAC')
+					 numer_i(active_idx,:) = param2d_i * pct_urban_i
+				 case ('ROOF')
+					 numer_i(active_idx,:) = param2d_i * pct_urban_i * wtlunit_roof_i
+				 case ('IMPROAD')
+					 numer_i(active_idx,:) = param2d_i * pct_urban_i * &
+						  (1._r8-wtlunit_roof_i) * (1._r8-wtroad_perv_i)
+				 case ('PERROAD')
+					 numer_i(active_idx,:) = param2d_i * pct_urban_i * wtroad_perv_i
+				 case ('WALL')
+					 numer_i(active_idx,:) = param2d_i * pct_urban_i * lambda_w_i
+				 end select
+			 end do
+
+			 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, numer_i, numer_o, 1, nactive, rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+			 do active_idx = 1, nactive
+				 i = active_to_var(active_idx)
+				 call point_to_continuous_ucp_denominator(trim(var_src(i)), weight_o)
+				 do j = 1, numurbl
+					 data2d_o(:,j,i) = 0._r8
+					 where (weight_o(:) > 0._r8)
+						 data2d_o(:,j,i) = numer_o(active_idx,:) / weight_o(:)
+					 end where
+				 end do
+			 end do
+
+			 deallocate(param2d_i, numer_i, numer_o, active_to_var)
+		 end if
+
+		 if (wind_hgt_idx > 0) then
+			 data2d_o(:,:,wind_hgt_idx) = 0.5_r8 * data2d_o(:,:,ht_roof_idx)
+		 end if
+
+		 if (root_task) then
+			 write(ndiag,'(a,i0)') 'Successfully made batched continuous 2D UCPs: ', size(var_src)
+			 write(ndiag,'(a)')
+		 end if
+
+	 end subroutine read_agg_continuous_ucps_2d_batch
+	 ! [YC DEV05 END]
+
+	 ! [YC DEV02 BEGIN] Select the physical weighting facet
+	 function ucp_facet(var_src) result(facet)
+		 character(len=*), intent(in) :: var_src
+		 character(len=8) :: facet
+
+		 if    (index(var_src,'WT')      > 0) then; facet = 'FRAC'
+		 elseif (index(var_src,'ROOF')   > 0 .or. index(var_src,'HWR') > 0 .or. &
+			  index(var_src,'HGT') > 0) then; facet = 'ROOF'
+		 elseif (index(var_src,'IMPROAD')> 0) then; facet = 'IMPROAD'
+		 elseif (index(var_src,'WALL')   > 0) then; facet = 'WALL'
+		 elseif (index(var_src,'PERROAD')> 0) then; facet = 'PERROAD'
+		 else                                     ; facet = 'FRAC'
+		 end if
+	 end function ucp_facet
+	 ! [YC DEV02 END]
+
+	 ! [YC DEV04 BEGIN] Select a cached facet denominator
+	 subroutine point_to_continuous_ucp_denominator(var_src, weight_o)
+		 character(len=*), intent(in) :: var_src
+		 real(r8), pointer, intent(out) :: weight_o(:)
+
+		 select case (ucp_facet(var_src))
+		 case ('FRAC')
+			 weight_o => weight_frac_o
+		 case ('ROOF')
+			 weight_o => weight_roof_o
+		 case ('IMPROAD')
+			 weight_o => weight_improad_o
+		 case ('PERROAD')
+			 weight_o => weight_perroad_o
+		 case ('WALL')
+			 weight_o => weight_wall_o
+		 end select
+	 end subroutine point_to_continuous_ucp_denominator
+	 ! [YC DEV04 END]
+
+	 ! [YC DEV05 BEGIN] Aggregate one thermal variable across all levels
+	 subroutine read_agg_continuous_ucps_levurb_one(var_src, data3d_o, rc)
+		 character(len=*), intent(in)  :: var_src
+		 real(r8)        , intent(out) :: data3d_o(:,:,:)
+		 integer         , intent(out) :: rc
+
+		 integer :: j, k
+		 integer :: ier
+		 real(r8), allocatable :: param_lev_i(:,:)
+		 real(r8), allocatable :: numer_i(:,:)
+		 real(r8), allocatable :: numer_o(:,:)
+		 real(r8), pointer :: weight_o(:) => null()
+		 character(len=*), parameter :: batch_subname = 'read_agg_continuous_ucps_levurb_one'
+
+		 rc = ESMF_SUCCESS
+		 data3d_o = 0._r8
+
+		 if (root_task) then
+			 write(ndiag,*)
+			 write(ndiag,'(1x,80a1)') ('=',k=1,80)
+			 write(ndiag,*)
+			 write(ndiag,'(a,a)') 'Attempting to make continuous thermal UCP: ', trim(var_src)
+		 end if
+
+		 allocate(param_lev_i(nlevurb, ns_i), numer_i(nlevurb, ns_i), &
+			 numer_o(nlevurb, ns_o), stat=ier)
+		 if (ier /= 0) call shr_sys_abort(batch_subname//' allocation error')
+
+		 call mkpio_get_rawdata(pioid_i, trim(var_src), grid_i, param_lev_i, rc=rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 do k = 1, nlevurb
+			 where (landmask_i <= 0._r8) param_lev_i(k,:) = 0._r8
+
+			 select case (ucp_facet(trim(var_src)))
+			 case ('FRAC')
+				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i
+			 case ('ROOF')
+				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i * wtlunit_roof_i
+			 case ('IMPROAD')
+				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i * &
+					  (1._r8-wtlunit_roof_i) * (1._r8-wtroad_perv_i)
+			 case ('PERROAD')
+				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i * wtroad_perv_i
+			 case ('WALL')
+				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i * lambda_w_i
+			 end select
+		 end do
+
+		 deallocate(param_lev_i)
+
+		 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, numer_i, numer_o, 1, nlevurb, rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+
+		 deallocate(numer_i)
+
+		 call point_to_continuous_ucp_denominator(trim(var_src), weight_o)
+		 do k = 1, nlevurb
+			 do j = 1, numurbl
+				 data3d_o(:,j,k) = 0._r8
+				 where (weight_o(:) > 0._r8)
+					 data3d_o(:,j,k) = numer_o(k,:) / weight_o(:)
+				 end where
+			 end do
+		 end do
+
+		 deallocate(numer_o)
+
+		 if (root_task) then
+			 write(ndiag,'(a,a)') 'Successfully made continuous thermal UCP: ', trim(var_src)
+			 write(ndiag,'(a)')
+		 end if
+
+	 end subroutine read_agg_continuous_ucps_levurb_one
+	 ! [YC DEV05 END]
+
+	 ! [YC DEV02 BEGIN] Retained pre-batch aggregator; no active callers
+	 subroutine read_agg_continuous_ucps(var_src, data2d_o, data3d_o, param2d_i_in, rc)
     !
-    ! Read in and regrid a set of continuous urban canopy parameters from an input mesh to the output mesh.
+    ! Read and regrid one continuous urban canopy parameter using the Grid and route
+    ! initialized by the parent mkurbanpar routine.
     ! NOTE: currently thermal parameters are aggregated as facet-level area-weighted averages.
     ! This could introduce additional uncertainties and weaken the building material-thermal property linkage, 
     ! but it is an inevitable consequence moving from categorical input to high-resolution spatially continuous
     ! urban canopy parameters. For now we treat this method as interim until a better approach is implemented.
     !
     ! input variables
-    character(len=*)   , intent(in)     :: file_mesh_i      ! input mesh file name
-    character(len=*)   , intent(in)     :: file_data_i      ! input data file name
-    type(ESMF_Mesh)    , intent(in)     :: mesh_o           ! model mesh
     character(len=*)   , intent(in)     :: var_src          ! variable name in input file
     ! output variables
     real(r8), optional , intent(out)    :: data2d_o(:,:)    ! (ns_o, numurbl), each numurbl is assigned the same value
 	  real(r8), optional , intent(out)    :: data3d_o(:,:,:)  ! (ns_o, numurbl, nlevurb), each numurbl is assigned the same value
+    real(r8), optional , intent(in)     :: param2d_i_in(:)  ! pre-read 2D input parameter on grid_i
     integer            , intent(out)    :: rc               ! error status
     ! local variables    
-    type(file_desc_t)                   :: pioid
-    type(ESMF_Mesh)                     :: mesh_i           ! input mesh (by default 0.05x0.05°)
-    integer                             :: ns_i,ns_o,k,c
+    integer                             :: k,c
     integer                             :: ier,rcode        ! error status
     integer                             :: nd,varid,nlev
     character(len=:), allocatable       :: facet            ! 'FRAC'|'ROOF'|'IMPROAD'|'PERROAD'|'WALL' 
-    type(ESMF_RouteHandle)              :: routehandle      ! norm (treat out of mask values as missing)
-    real(r8), allocatable               :: frac_o(:)
-    real(r8), allocatable               :: wtlunit_roof_i(:)! read in from input (ns_i)
-    real(r8), allocatable               :: wtroad_perv_i(:) ! read in from input (ns_i)
-	  real(r8), allocatable               :: canyon_hwr_i(:)  ! read in from input (ns_i)
-    real(r8), allocatable               :: pct_urban_i(:)   ! read in from input (ns_i)
-    real(r8), allocatable               :: lambda_w_i(:)    ! calculated from input (ns_i)
     real(r8), allocatable               :: param2d_i(:)     ! 2D input parameter needs to be aggregated (ns_i) 
-    real(r8), allocatable               :: param3d_i(:,:)   ! 3D input parameter needs to be aggregated (nlevurb,ns_i) 
     real(r8), allocatable               :: weight_i(:)      ! weights (denominator) before aggregation (ns_i)
-    real(r8), allocatable               :: weight_o(:)      ! weights (denominator) after aggregation(ns_o)
+    real(r8), pointer                   :: weight_o(:) => null() ! cached weights (denominator) after aggregation(ns_o)
     real(r8), allocatable               :: numer_i(:)       ! numerator before aggregation (ns_i)
     real(r8), allocatable               :: numer_o(:)       ! numerator after aggregation (ns_o)
     real(r8), allocatable               :: param_lev_i(:,:), numer_lev_i(:,:), numer_lev_o(:,:) ! for 3D input
@@ -957,110 +1594,89 @@ contains
     !-----------------------------------------------------------------------
     rc = ESMF_SUCCESS
 
-	if (root_task) then
-		 write(ndiag,*)
-		 write(ndiag,'(1x,80a1)') ('=',k=1,80)
-		 write(ndiag,*)
-		 write(ndiag,'(a)') 'Attempting to make continuous UCPs', var_src
-	end if
-
-    ! Open input data file
-    call ESMF_VMLogMemInfo("Before pio_openfile for "//trim(file_data_i))
-    rcode = pio_openfile(pio_iosystem, pioid, pio_iotype, trim(file_data_i), pio_nowrite)
-    call ESMF_VMLogMemInfo("After pio_openfile "//trim(file_data_i))
-
-    ! Read in input mesh
-    call ESMF_VMLogMemInfo("Before create mesh_i in "//trim(subname))
-    mesh_i = ESMF_MeshCreate(filename=trim(file_mesh_i), fileformat=ESMF_FILEFORMAT_ESMFMESH, rc=rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
-    call ESMF_VMLogMemInfo("After create mesh_i in "//trim(subname))
-
-    ! Determine ns_i
-    call ESMF_MeshGet(mesh_i, numOwnedElements=ns_i, rc=rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
-
-    ! Determine ns_o
-    call ESMF_MeshGet(mesh_o, numOwnedElements=ns_o, rc=rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
-
-    ! Read continuous ucp dataset
-    allocate(wtlunit_roof_i(ns_i), stat=ier)
-    if (ier/=0) call shr_sys_abort()
-    call mkpio_get_rawdata(pioid, 'WTLUNIT_ROOF', mesh_i, wtlunit_roof_i, rc=rc)
-    if (chkerr(rc,__LINE__,u_FILE_u)) return
-    allocate(wtroad_perv_i(ns_i), stat=ier)
-    if (ier/=0) call shr_sys_abort()
-    call mkpio_get_rawdata(pioid, 'WTROAD_PERV', mesh_i, wtroad_perv_i, rc=rc)
-    if (chkerr(rc,__LINE__,u_FILE_u)) return
-    allocate(canyon_hwr_i(ns_i), stat=ier)
-    if (ier/=0) call shr_sys_abort()
-    call mkpio_get_rawdata(pioid, 'CANYON_HWR', mesh_i, canyon_hwr_i, rc=rc)
-    if (chkerr(rc,__LINE__,u_FILE_u)) return
-    allocate(pct_urban_i(ns_i), stat=ier)
-    if (ier/=0) call shr_sys_abort()
-    call mkpio_get_rawdata(pioid, 'PCT_URBAN', mesh_i, pct_urban_i, rc=rc)
-    if (chkerr(rc,__LINE__,u_FILE_u)) return
-    allocate(lambda_w_i(ns_i), stat=ier)
-	  lambda_w_i=canyon_hwr_i*(1._r8-wtlunit_roof_i)*2
-
-    ! Create a route handle between the input and output mesh
-    allocate(frac_o(ns_o), stat=ier)
-    if (ier/=0) call shr_sys_abort()
-    call create_routehandle_r8(mesh_i=mesh_i, mesh_o=mesh_o, norm_by_fracs=.true., &
-        routehandle=routehandle, frac_o=frac_o, rc=rc)
-    if (ChkErr(rc,__LINE__,u_FILE_u)) return
-    call ESMF_VMLogMemInfo("After create routehandle in "//trim(subname))
-    
-    ! Check on input var dims
-    rcode=pio_inq_varid(pioid, trim(var_src), varid)
-    rcode=pio_inq_varndims(pioid, varid, nd)
-    if (nd <= 2) then
-      allocate(param2d_i(ns_i), stat=ier)
-      call mkpio_get_rawdata(pioid, trim(var_src), mesh_i, param2d_i, rc=rc)
-      if (ChkErr(rc,__LINE__,u_FILE_u)) return
-    else
-      nlev = nlevurb
-      allocate(param_lev_i(nlev, ns_i), stat=ier); if (ier/=0) call shr_sys_abort('alloc param_lev_i')
-      call mkpio_get_rawdata(pioid, trim(var_src), mesh_i, param_lev_i, rc=rc)
-      if (ChkErr(rc,__LINE__,u_FILE_u)) return
+    if (root_task) then
+      write(ndiag,*)
+      write(ndiag,'(1x,80a1)') ('=',k=1,80)
+      write(ndiag,*)
+      write(ndiag,'(a)') 'Attempting to make continuous UCPs', var_src
     end if
 
-    !========================
+    if (present(param2d_i_in)) then
+      nd = 2
+    else
+      ! Check on input var dims
+      rcode=pio_inq_varid(pioid_i, trim(var_src), varid)
+      if (rcode /= PIO_NOERR) then
+        call ESMF_LogWrite(subname//" failed to find "//trim(var_src), ESMF_LOGMSG_ERROR)
+        rc = ESMF_FAILURE
+        return
+      end if
+      rcode=pio_inq_varndims(pioid_i, varid, nd)
+      if (rcode /= PIO_NOERR) then
+        call ESMF_LogWrite(subname//" failed to inspect "//trim(var_src), ESMF_LOGMSG_ERROR)
+        rc = ESMF_FAILURE
+        return
+      end if
+    end if
+    if (nd <= 2) then
+      allocate(param2d_i(ns_i), stat=ier)
+      if (ier/=0) call shr_sys_abort()
+      if (present(param2d_i_in)) then
+        param2d_i = param2d_i_in
+      else
+        call mkpio_get_rawdata(pioid_i, trim(var_src), grid_i, param2d_i, rc=rc)
+        if (ChkErr(rc,__LINE__,u_FILE_u)) return
+      end if
+      where (landmask_i <= 0._r8) param2d_i = 0._r8
+    else
+      nlev = nlevurb
+      allocate(param_lev_i(nlev, ns_i), stat=ier)
+      if (ier/=0) call shr_sys_abort()
+      call mkpio_get_rawdata(pioid_i, trim(var_src), grid_i, param_lev_i, rc=rc)
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
+      do k = 1,nlev
+        where (landmask_i <= 0._r8) param_lev_i(k,:) = 0._r8
+      end do
+    end if
+
+    !==============================================
     ! Inner aggregation routine for each parameter
-    !========================
+    !==============================================
     ! Decide weights on input mesh per facet
     if    (index(var_src,'WT')      > 0) then; facet = 'FRAC'
-    elseif (index(var_src,'ROOF')   > 0 .or. index(var_src,'HWR') > 0) then; facet = 'ROOF'
+    elseif (index(var_src,'ROOF')   > 0 .or. index(var_src,'HWR') > 0 .or. index(var_src,'HGT') > 0) then; facet = 'ROOF'
     elseif (index(var_src,'IMPROAD')> 0) then; facet = 'IMPROAD'
     elseif (index(var_src,'WALL')   > 0) then; facet = 'WALL'
     elseif (index(var_src,'PERROAD')> 0) then; facet = 'PERROAD'
-    else                                    ; facet = 'FRAC'
+    else                                     ; facet = 'FRAC'
     end if
 
     allocate(weight_i(ns_i))
     select case (facet)
       case ('FRAC')
         weight_i = pct_urban_i
+        weight_o => weight_frac_o
       case ('ROOF')
         weight_i = pct_urban_i * wtlunit_roof_i
+        weight_o => weight_roof_o
       case ('IMPROAD')
         weight_i = pct_urban_i * (1._r8-wtlunit_roof_i) * (1._r8-wtroad_perv_i)
+        weight_o => weight_improad_o
       case ('PERROAD')
         weight_i = pct_urban_i * wtroad_perv_i
+        weight_o => weight_perroad_o
       case ('WALL')
         weight_i = pct_urban_i * lambda_w_i
+        weight_o => weight_wall_o
     end select
 
     ! Calculate numerator
-    if (nd <= 2) then
+    if (nd <= 2) then ! 2D input
       allocate(numer_i(ns_i))
       numer_i=param2d_i * weight_i
       
       allocate(numer_o(ns_o))
-      allocate(weight_o(ns_o))
-      call regrid_rawdata(mesh_i, mesh_o, routehandle, numer_i, numer_o, rc)
-      if (ChkErr(rc,__LINE__,u_FILE_u)) return
-      call regrid_rawdata(mesh_i, mesh_o, routehandle, weight_i, weight_o, rc)
+      call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, numer_i, numer_o, rc)
       if (ChkErr(rc,__LINE__,u_FILE_u)) return
 
       ! Replicate for each density classes
@@ -1070,17 +1686,14 @@ contains
           data2d_o(:,k) = numer_o(:) / weight_o(:)
         end where
       end do
-    else
+    else ! 3D input (nlevurb)
       allocate(numer_lev_i(nlev, ns_i), stat=ier); if (ier/=0) call shr_sys_abort()
       do concurrent (k=1:nlev)
         numer_lev_i(k,:)=param_lev_i(k,:)*weight_i(:)
       end do
 
       allocate(numer_lev_o(nlev, ns_o), stat=ier); if (ier/=0) call shr_sys_abort()
-      allocate(weight_o(ns_o), stat=ier); if (ier/=0) call shr_sys_abort()
-      call regrid_rawdata(mesh_i, mesh_o, routehandle, numer_lev_i, numer_lev_o, 1, nlev, rc)
-      if (ChkErr(rc,__LINE__,u_FILE_u)) return
-      call regrid_rawdata(mesh_i, mesh_o, routehandle, weight_i, weight_o, rc)
+      call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, numer_lev_i, numer_lev_o, 1, nlev, rc)
       if (ChkErr(rc,__LINE__,u_FILE_u)) return
 
       allocate(level_o(ns_o), stat=ier); if (ier/=0) call shr_sys_abort()
@@ -1093,28 +1706,16 @@ contains
           data3d_o(:, c, k) = level_o(:)
         end do
       end do
-
       deallocate(level_o)
-
     end if
 
-    call pio_closefile(pioid)
-
-    if (allocated(frac_o))           deallocate(frac_o)
-	if (allocated(wtlunit_roof_i))   deallocate(wtlunit_roof_i)
-	if (allocated(wtroad_perv_i))    deallocate(wtroad_perv_i)
-	if (allocated(canyon_hwr_i))     deallocate(canyon_hwr_i)
-	if (allocated(pct_urban_i))      deallocate(pct_urban_i)
-	if (allocated(param2d_i))          deallocate(param2d_i)
-	if (allocated(weight_i))         deallocate(weight_i)
-	if (allocated(weight_o))         deallocate(weight_o)
-	if (allocated(numer_i))          deallocate(numer_i)
-	if (allocated(numer_o))          deallocate(numer_o)
-
-	call ESMF_RouteHandleDestroy(routehandle, nogarbage=.true., rc=rc)
-	if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
-	call ESMF_MeshDestroy(mesh_i, nogarbage=.true., rc=rc)
-	if (ChkErr(rc,__LINE__,u_FILE_u)) call shr_sys_abort()
+    if (allocated(param2d_i))      deallocate(param2d_i)
+    if (allocated(param_lev_i))    deallocate(param_lev_i)
+    if (allocated(weight_i))       deallocate(weight_i)
+    if (allocated(numer_i))        deallocate(numer_i)
+    if (allocated(numer_o))        deallocate(numer_o)
+    if (allocated(numer_lev_i))    deallocate(numer_lev_i)
+    if (allocated(numer_lev_o))    deallocate(numer_lev_o)
 
     if (root_task) then
       write (ndiag,'(a)') 'Successfully made UCPs', var_src
@@ -1122,8 +1723,8 @@ contains
     end if
 
    end subroutine read_agg_continuous_ucps
+   ! [YC DEV02 END]
   end subroutine mkurbanpar
-  !=======================[YC DEV]=======================
 
   !===============================================================
   subroutine mkurban_pct_diagnostics(area_i, area_o, mask_i, frac_o, urbn_i, urbn_o, dens_class)
