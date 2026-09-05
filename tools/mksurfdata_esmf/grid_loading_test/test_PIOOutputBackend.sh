@@ -6,9 +6,11 @@
 #PBS -l select=1:ncpus=4:mpiprocs=4:mem=8GB
 #PBS -l walltime=00:15:00
 #PBS -j oe
+#PBS -m abe
+#PBS -M yifanc17@illinois.edu
 
 set -euo pipefail
-CODE_DIR="/glade/work/yifanc17/code/CTSM_mksurfdata_dev_output_backend/tools/mksurfdata_esmf"
+CODE_DIR="/glade/work/yifanc17/code/CTSM_mksurfdata_dev_output_check/tools/mksurfdata_esmf"
 TEST_EXE="${CODE_DIR}/grid_loading_test/test_PIOOutputBackend"
 source "${CODE_DIR}/tool_bld/.env_mach_specific.sh"
 export TMPDIR=/glade/derecho/scratch/yifanc17/tmp/

@@ -232,8 +232,14 @@ contains
   subroutine require_file_absent(path)
     character(len=*), intent(in) :: path
     logical :: exists
-    inquire(file=path, exist=exists)
+    integer :: mpi_status
+    ! [YC DEV06 BEGIN] Share one pre-creation existence check across ranks
+    exists = .false.
+    if (root_task) inquire(file=path, exist=exists)
+    call MPI_Bcast(exists, 1, MPI_LOGICAL, 0, mpicom, mpi_status)
+    call check(mpi_status, 'broadcast output existence')
     call require(.not. exists, 'use a fresh run directory; preserve previous output')
+    ! [YC DEV06 END]
   end subroutine
 
   subroutine init_decomp(datatype, dims, descriptor)

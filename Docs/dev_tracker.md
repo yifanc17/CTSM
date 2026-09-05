@@ -218,6 +218,27 @@ Use `PIO_TEST_BACKEND=pnetcdf` for a separate comparison; `both` runs PnetCDF fi
 Each submission creates a fresh private scratch directory and preserves launcher failure status.
 Merge requires user approval after the relevant PBS and production checks pass.
 
+### DEV06 test synchronization — 2026-09-05
+
+| Item | Evidence or change |
+|---|---|
+| Branch | `dev06/output-check-race`, based on `d1d7a559e`; no merge |
+| Worktree | `/glade/work/yifanc17/code/CTSM_mksurfdata_dev_output_check` |
+| Small PBS `7324712` | Four ranks, one I/O task; both backends passed in 2.525 seconds |
+| Global PBS `7329766` | All 64 PETs reached the live Grid/route/buffer stage; file-existence guard aborted |
+| Cause | Independent rank-local inquiries raced with root's output creation |
+| Fix | Root inquires once; broadcasts the logical result; every rank checks the same snapshot |
+| Scope | Standalone test and its launcher only; production source unchanged |
+| Build/local validation | Rebuilt; singleton round trips passed for both backends |
+| Small PBS retry | `7329961.desched1`; 64 ranks, eight I/O tasks; both backends passed in 7.600 seconds; exit 0 |
+| Global retry | `7329968.desched1`; serial backend, global Grid, 64 ranks, eight I/O tasks; submitted |
+
+The new launcher preserves the user's PBS email settings and selects this worktree's test executable.
+The existence guard still rejects genuinely pre-existing output; no files need deletion.
+Historical `7324712` and `7329766` logs remain in the output-backend worktree.
+The [64-rank retry log](../tools/mksurfdata_esmf/grid_loading_test/test_PIOOutputCheck64.o7329961) confirms flush and exact readback.
+The global retry requests eight nodes, 200 GB per node and two hours; its outcome remains pending.
+
 ## History and validation evidence
 
 ### Preserved source versions
