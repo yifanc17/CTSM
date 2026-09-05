@@ -13,6 +13,13 @@ test_PIOOutputBackend: test_PIOOutputBackend.F90 $(OUTPUT_TEST_OBJECTS)
 		$(ESMF_F90ESMFLINKPATHS) -lpiof $(ESMF_F90ESMFLINKLIBS)
 # [YC DEV06 END]
 
+# [YC DEV05 BEGIN] Exercise production fixed-level input and regridding
+test_PIOThermalLevels: test_PIOThermalLevels.F90 $(OUTPUT_TEST_OBJECTS) $(TOOL_BUILD)/CMakeFiles/mksurfdata.dir/mkesmfMod.F90.o
+	$(ESMF_F90COMPILER) $(ESMF_F90COMPILEOPTS) $(ESMF_F90COMPILEPATHS) -I$(TOOL_BUILD) $^ -o $@ \
+		$(ESMF_F90LINKOPTS) $(ESMF_F90ESMFLINKRPATHS) \
+		$(ESMF_F90ESMFLINKPATHS) -lpiof $(ESMF_F90ESMFLINKLIBS)
+# [YC DEV05 END]
+
 PROGRAMS := test_ESMFGrid_from_SCRIP test_ESMFGridToMesh_Regrid \
 	test_ESMFGridToMesh_PCTUrban test_ESMFSecondGridCreateLifecycle
 

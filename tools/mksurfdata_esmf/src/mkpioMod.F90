@@ -467,7 +467,7 @@ contains
 
   ! [YC DEV04 BEGIN] Read with a cached source decomposition
   subroutine mkpio_get_rawdata_grid_cached(pioid, varname, pio_iodesc, &
-       pio_vartype_expected, dimlens_expected, data_i, rc)
+       pio_vartype_expected, dimlens_expected, data_i, rc, level)
 
     type(file_desc_t), intent(inout) :: pioid
     character(len=*) , intent(in)    :: varname
@@ -476,12 +476,16 @@ contains
     integer          , intent(in)    :: dimlens_expected(2)
     real(r8)         , intent(out)   :: data_i(:)
     integer          , intent(out)   :: rc
+    ! [YC DEV05 BEGIN] Select a fixed nlevurb slice using the spatial decomposition
+    integer, optional, intent(in)    :: level
+    integer :: unlimdim
+    ! [YC DEV05 END]
 
     type(var_desc_t)          :: pio_varid
     integer                   :: pio_vartype
     integer                   :: ndims
-    integer                   :: dimids(2)
-    integer                   :: dimlens(2)
+    integer                   :: dimids(3)
+    integer                   :: dimlens(3)
     integer                   :: n
     integer                   :: pio_rc
     integer(i2), allocatable  :: data_short(:)
@@ -511,18 +515,18 @@ contains
     pio_rc = pio_inq_varndims(pioid, pio_varid, ndims)
     call mkpio_check_pio_status(pio_rc, "inquiring cached Grid rank for "//trim(varname), rc)
     if (rc /= ESMF_SUCCESS) return
-    if (ndims /= 2) then
-       call ESMF_LogWrite(subname//" requires a rank-2 variable for "//trim(varname), &
+    if (ndims /= 2 + merge(1,0,present(level))) then
+       call ESMF_LogWrite(subname//" found an unexpected variable rank for "//trim(varname), &
             ESMF_LOGMSG_ERROR)
        rc = ESMF_FAILURE
        return
     end if
 
-    pio_rc = pio_inq_vardimid(pioid, pio_varid, dimids)
+    pio_rc = pio_inq_vardimid(pioid, pio_varid, dimids(1:ndims))
     call mkpio_check_pio_status(pio_rc, "inquiring cached Grid dimensions for "// &
          trim(varname), rc)
     if (rc /= ESMF_SUCCESS) return
-    do n = 1,2
+    do n = 1,ndims
        pio_rc = pio_inq_dimlen(pioid, dimids(n), dimlens(n))
        call mkpio_check_pio_status(pio_rc, "inquiring cached Grid dimension length for "// &
             trim(varname), rc)
@@ -532,19 +536,41 @@ contains
             trim(varname), rc)
        if (rc /= ESMF_SUCCESS) return
        if ((n == 1 .and. trim(dimname) /= 'lon') .or. &
-            (n == 2 .and. trim(dimname) /= 'lat')) then
-          call ESMF_LogWrite(subname//" requires lon and lat dimensions for "//trim(varname), &
+            (n == 2 .and. trim(dimname) /= 'lat') .or. &
+            (n == 3 .and. trim(dimname) /= 'nlevurb')) then
+          call ESMF_LogWrite(subname//" found unexpected dimension names for "//trim(varname), &
                ESMF_LOGMSG_ERROR)
           rc = ESMF_FAILURE
           return
        end if
     end do
-    if (any(dimlens /= dimlens_expected)) then
+    if (any(dimlens(1:2) /= dimlens_expected)) then
        call ESMF_LogWrite(subname//" found dimensions incompatible with the cached decomposition for "// &
             trim(varname), ESMF_LOGMSG_ERROR)
        rc = ESMF_FAILURE
        return
     end if
+
+    ! [YC DEV05 BEGIN] Reject unsupported buffers before setting a thermal frame
+    if (.not. any(pio_vartype == [PIO_SHORT, PIO_INT, PIO_REAL, PIO_DOUBLE])) then
+       call ESMF_LogWrite(subname//" found an unsupported type for "//trim(varname), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       return
+    end if
+    ! PIO frames also select fixed trailing Fortran dimensions.
+    if (present(level)) then
+       pio_rc = pio_inq_unlimdim(pioid, unlimdim)
+       call mkpio_check_pio_status(pio_rc, "inquiring thermal unlimited dimension", rc)
+       if (rc /= ESMF_SUCCESS) return
+       if (dimids(3) == unlimdim .or. level < 1 .or. level > dimlens(3)) then
+          call ESMF_LogWrite(subname//" requires an in-range fixed thermal level for "//trim(varname), &
+               ESMF_LOGMSG_ERROR)
+          rc = ESMF_FAILURE
+          return
+       end if
+       call pio_setframe(pioid, pio_varid, int(level,PIO_OFFSET_KIND))
+    end if
+    ! [YC DEV05 END]
 
     if (pio_vartype == PIO_SHORT) then
        allocate(data_short(size(data_i)))
@@ -561,16 +587,14 @@ contains
        call pio_read_darray(pioid, pio_varid, pio_iodesc, data_real, pio_rc)
        if (pio_rc == PIO_NOERR) data_i = real(data_real, kind=r8)
        deallocate(data_real)
-    else if (pio_vartype == PIO_DOUBLE) then
-       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_i, pio_rc)
     else
-       call ESMF_LogWrite(subname//" found an unsupported type for "//trim(varname), &
-            ESMF_LOGMSG_ERROR)
-       rc = ESMF_FAILURE
-       return
+       call pio_read_darray(pioid, pio_varid, pio_iodesc, data_i, pio_rc)
     end if
 
     call mkpio_check_pio_status(pio_rc, "reading cached Grid variable "//trim(varname), rc)
+    ! [YC DEV05 BEGIN] Restore non-record state for subsequent all-level readers
+    if (present(level)) call pio_setframe(pioid, pio_varid, 0_PIO_OFFSET_KIND)
+    ! [YC DEV05 END]
 
   end subroutine mkpio_get_rawdata_grid_cached
   ! [YC DEV04 END]
@@ -777,7 +801,7 @@ contains
 
   ! [YC DEV03 BEGIN] Build Grid input decomposition
   subroutine mkpio_iodesc_rawdata_grid(grid, varname, pioid, pio_varid, &
-       pio_vartype, pio_iodesc, rc, expected_nlev, spatial_dimlens)
+       pio_vartype, pio_iodesc, rc, expected_nlev, spatial_dimlens, level)
 
     type(ESMF_Grid)   , intent(in)    :: grid
     character(len=*)  , intent(in)    :: varname
@@ -788,6 +812,10 @@ contains
     integer           , intent(out)   :: rc
     integer, optional , intent(in)    :: expected_nlev
     integer, optional , intent(out)   :: spatial_dimlens(2)
+    ! [YC DEV05 BEGIN] A thermal frame needs only lon-lat decomposition indices
+    integer, optional , intent(in)    :: level
+    character(len=cs) :: level_dimname
+    ! [YC DEV05 END]
 
     type(ESMF_DistGrid) :: distgrid
     integer, allocatable :: compdof(:)
@@ -948,8 +976,32 @@ contains
        end if
     end if
 
-    if (ndims == 2) then
-       call pio_initdecomp(pio_iosystem, pio_vartype, dimlens, compdof, pio_iodesc)
+    ! [YC DEV05 BEGIN] Keep fixed-level decomposition memory independent of nlevurb
+    if (present(level)) then
+       if (ndims /= 3 .or. level < 1 .or. level > actual_nlev) then
+          call ESMF_LogWrite(subname//" requires an in-range thermal level for "//trim(varname), ESMF_LOGMSG_ERROR)
+          rc = ESMF_FAILURE
+          deallocate(compdof, dimids, dimlens)
+          return
+       end if
+       pio_rc = pio_inq_dimname(pioid, dimids(3), level_dimname)
+       call mkpio_check_pio_status(pio_rc, "inquiring thermal dimension for "//trim(varname), rc)
+       if (rc /= ESMF_SUCCESS) then
+          deallocate(compdof, dimids, dimlens)
+          return
+       end if
+       if (trim(level_dimname) /= 'nlevurb') then
+          call ESMF_LogWrite(subname//" requires nlevurb for "//trim(varname), ESMF_LOGMSG_ERROR)
+          rc = ESMF_FAILURE
+       end if
+       if (rc /= ESMF_SUCCESS) then
+          deallocate(compdof, dimids, dimlens)
+          return
+       end if
+    end if
+    if (ndims == 2 .or. present(level)) then
+       call pio_initdecomp(pio_iosystem, pio_vartype, dimlens(1:2), compdof, pio_iodesc)
+    ! [YC DEV05 END]
     else
        offset = int(dimlens(1),PIO_OFFSET_KIND) * int(dimlens(2),PIO_OFFSET_KIND)
        allocate(compdof3d(actual_nlev*lsize))

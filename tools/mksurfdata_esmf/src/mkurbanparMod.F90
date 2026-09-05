@@ -1485,7 +1485,7 @@ contains
 	 end subroutine point_to_continuous_ucp_denominator
 	 ! [YC DEV04 END]
 
-	 ! [YC DEV05 BEGIN] Aggregate one thermal variable across all levels
+	 ! [YC DEV05 BEGIN] Stream thermal levels through one spatial input decomposition
 	 subroutine read_agg_continuous_ucps_levurb_one(var_src, data3d_o, rc)
 		 character(len=*), intent(in)  :: var_src
 		 real(r8)        , intent(out) :: data3d_o(:,:,:)
@@ -1493,9 +1493,11 @@ contains
 
 		 integer :: j, k
 		 integer :: ier
-		 real(r8), allocatable :: param_lev_i(:,:)
-		 real(r8), allocatable :: numer_i(:,:)
-		 real(r8), allocatable :: numer_o(:,:)
+		 real(r8), allocatable :: numer_i(:)
+		 real(r8), allocatable :: numer_o(:)
+		 type(io_desc_t) :: level_iodesc
+		 type(var_desc_t) :: level_varid
+		 integer :: level_vartype, level_dimlens(2)
 		 real(r8), pointer :: weight_o(:) => null()
 		 character(len=*), parameter :: batch_subname = 'read_agg_continuous_ucps_levurb_one'
 
@@ -1509,49 +1511,49 @@ contains
 			 write(ndiag,'(a,a)') 'Attempting to make continuous thermal UCP: ', trim(var_src)
 		 end if
 
-		 allocate(param_lev_i(nlevurb, ns_i), numer_i(nlevurb, ns_i), &
-			 numer_o(nlevurb, ns_o), stat=ier)
+		 allocate(numer_i(ns_i), numer_o(ns_o), stat=ier)
 		 if (ier /= 0) call shr_sys_abort(batch_subname//' allocation error')
 
-		 call mkpio_get_rawdata(pioid_i, trim(var_src), grid_i, param_lev_i, rc=rc)
+		 call mkpio_iodesc_rawdata_grid(grid_i, trim(var_src), pioid_i, level_varid, &
+			 level_vartype, level_iodesc, rc, expected_nlev=nlevurb, &
+			 spatial_dimlens=level_dimlens, level=1)
 		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call point_to_continuous_ucp_denominator(trim(var_src), weight_o)
 
 		 do k = 1, nlevurb
-			 where (landmask_i <= 0._r8) param_lev_i(k,:) = 0._r8
+			 call mkpio_get_rawdata_grid_cached(pioid_i, trim(var_src), level_iodesc, &
+				 level_vartype, level_dimlens, numer_i, rc, level=k)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) exit
+			 where (landmask_i <= 0._r8) numer_i = 0._r8
 
 			 select case (ucp_facet(trim(var_src)))
 			 case ('FRAC')
-				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i
+				 numer_i = numer_i * pct_urban_i
 			 case ('ROOF')
-				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i * wtlunit_roof_i
+				 numer_i = numer_i * pct_urban_i * wtlunit_roof_i
 			 case ('IMPROAD')
-				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i * &
+				 numer_i = numer_i * pct_urban_i * &
 					  (1._r8-wtlunit_roof_i) * (1._r8-wtroad_perv_i)
 			 case ('PERROAD')
-				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i * wtroad_perv_i
+				 numer_i = numer_i * pct_urban_i * wtroad_perv_i
 			 case ('WALL')
-				 numer_i(k,:) = param_lev_i(k,:) * pct_urban_i * lambda_w_i
+				 numer_i = numer_i * pct_urban_i * lambda_w_i
 			 end select
-		 end do
-
-		 deallocate(param_lev_i)
-
-		 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, numer_i, numer_o, 1, nlevurb, rc)
-		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
-
-		 deallocate(numer_i)
-
-		 call point_to_continuous_ucp_denominator(trim(var_src), weight_o)
-		 do k = 1, nlevurb
+			 call regrid_rawdata(grid_i, mesh_o, routehandle_continuous, numer_i, numer_o, rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) exit
 			 do j = 1, numurbl
 				 data3d_o(:,j,k) = 0._r8
 				 where (weight_o(:) > 0._r8)
-					 data3d_o(:,j,k) = numer_o(k,:) / weight_o(:)
+					 data3d_o(:,j,k) = numer_o(:) / weight_o(:)
 				 end where
 			 end do
+			 if (root_task) write(ndiag,'(a,a,a,i0,a,i0)') &
+				 'Regridded thermal UCP ', trim(var_src), ' level ', k, '/', nlevurb
 		 end do
 
-		 deallocate(numer_o)
+		 call pio_freedecomp(pioid_i, level_iodesc)
+		 deallocate(numer_i, numer_o)
+		 if (rc /= ESMF_SUCCESS) return
 
 		 if (root_task) then
 			 write(ndiag,'(a,a)') 'Successfully made continuous thermal UCP: ', trim(var_src)

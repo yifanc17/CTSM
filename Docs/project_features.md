@@ -12,7 +12,7 @@ Continuous mode preserves standard CTSM variable names and output dimensions.
 | Urban properties | Aggregate morphology, radiative and thermal fields with facet weights | DEV02 |
 | Source geometry | Load a structured SCRIP Grid; retain an ESMF Mesh destination | DEV03 |
 | Shared processing | Reuse the urban Grid, common weighting data and denominator aggregates | DEV04 |
-| Large inputs | Read uncompressed CDF5 and process variables in bounded batches | DEV05 |
+| Large inputs | Read uncompressed CDF5; stream thermal properties one level at a time | DEV05 |
 | Output handling | Separate serial CDF5 output from parallel input; retain write staging and progress reporting | DEV06 |
 
 The IDs identify major responsibilities, not individual changes or release numbers.
@@ -31,6 +31,9 @@ The IDs identify major responsibilities, not individual changes or release numbe
 
 These shapes use `ncdump` order; Fortran/PIO sees reversed dimension order.
 The current configuration uses ten thermal levels and static input fields.
+The `dev05/thermal-level-streaming` branch reads each thermal level separately using the existing input file layout.
+It reuses the conservative route and aggregated facet weights; output dimensions and weighting formulas remain unchanged.
+More regrid applications reduce simultaneous source storage; full-scale runtime and memory measurements remain pending.
 The cached 2-D reader requires common variable types; the current dataset supplies float32 spatial fields.
 The current production opener selects PnetCDF for uncompressed CDF5 urban input.
 The isolated `dev06/output-backend` branch selects serial NetCDF for continuous surface and transient output.
@@ -103,7 +106,8 @@ Changing the source geometry does not require a separate production executable.
 Earlier full-scale component tests used ESMF 8.8.1, PIO 2.6.6 and 64 MPI ranks across eight Derecho nodes.
 Those results describe a tested configuration, not a universal resource recommendation.
 The output-backend experiment builds separately at `tools/mksurfdata_esmf/tool_bld/mksurfdata` inside its worktree.
-Its small round-trip checks pass; multi-rank and full-production validation remain pending.
+Output round trips passed on 64 ranks, including a live global Grid and synthetic source buffers.
+Thermal streaming passed small read/regrid comparisons; distributed thermal and full-production validation remain pending.
 
 ### Evaluate the resulting dataset
 

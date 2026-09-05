@@ -3,7 +3,7 @@ The later global 1 km Grid implementation remains under validation; DEV01–06 i
 
 ## Development registry
 
-Reviewed 2026-09-04; labels identify responsibilities, not individual patches or exact implementation dates.
+Reviewed 2026-09-05; labels identify responsibilities, not individual patches or exact implementation dates.
 Source paths below are relative to `tools/mksurfdata_esmf/`, unless explicitly stated.
 
 | ID | Responsibility | Origin | Current entry points |
@@ -12,7 +12,7 @@ Source paths below are relative to `tools/mksurfdata_esmf/`, unless explicitly s
 | DEV02 | Continuous UCP aggregation and output semantics | September 2025; later derived-field changes | `mkurbanpar`; `ucp_facet`; scalar, radiative, thermal output branches |
 | DEV03 | Global high-resolution source geometry and reading | August 2026 | Mesh helpers; Grid readers in `mkpioMod`; Grid-to-Mesh overloads in `mkesmfMod` |
 | DEV04 | Shared urban resources and cached aggregation | August 2026 | Shared Grid; UCP setup/cleanup; denominator cache; cached source decomposition |
-| DEV05 | Input throughput and bounded batching | August 2026 | CDF5/PnetCDF selection; scalar/radiative batches; thermal variable batches |
+| DEV05 | Input throughput and bounded batching | August–September 2026 | CDF5/PnetCDF selection; scalar/radiative batches; streamed thermal levels |
 | DEV06 | PIO output lifecycle and error propagation | August 2026 | Scalar writer/flush; output decompositions; PIO status helper; caller checks |
 
 ### DEV01 — Continuous urban fraction and activation
@@ -89,7 +89,8 @@ The destination remains an ESMF Mesh; no fixed-resolution mapping file is requir
 Production `ESMFmesh_USurf_1km.nc` is not an input to this continuous Grid path.
 
 Grid readers require static spatial dimensions `lon,lat` in Fortran/PIO order.
-Thermal input adds a fixed `nlevurb` dimension; the current 3-D decomposition uses `PIO_OFFSET_KIND`.
+Thermal input adds a fixed `nlevurb` dimension; streamed reads use spatial-only decomposition indices.
+The retained all-level reader uses `PIO_OFFSET_KIND` for its 3-D decomposition.
 The implementation assumes local DE 0 and rejects time-varying Grid inputs.
 The route uses explicit zeroed data rather than an ESMF source mask.
 
@@ -121,7 +122,7 @@ Continuous transient-land-use behavior remains unverified.
 | Scalar batching | Earlier wide batches reduced to one active variable per call |
 | Wind companion | Process `HT_ROOF` with derived wind output; only height enters the source regrid |
 | Radiative batching | Four active spatial albedos in one call |
-| Thermal grouping | Earlier multi-variable grouping replaced by one variable carrying all ten levels |
+| Thermal streaming | One variable, one level per read/regrid; reuse its spatial decomposition across levels |
 
 Current call counts exclude route construction:
 
@@ -131,13 +132,71 @@ Current call counts exclude route construction:
 | Cached UCP denominators | 5 |
 | Active scalar UCPs | 12 |
 | Radiative batch | 1 |
-| Thermal variables | 6 |
-| UCP subtotal | 24 |
-| Percentage plus UCP total | 25 |
+| Thermal variables | 60, with six variables and ten levels |
+| UCP subtotal | 78 |
+| Percentage plus UCP total | 79 |
 
 These counts do not establish a successful full 1 km run.
-Thermal reading still constructs a full ten-level decomposition and allocates ten-level data arrays.
-Level slicing, persistent regridding fields, and output-backend separation remain proposed work.
+Previously, thermal processing used six all-level calls and ten-level source arrays; the combined total was 25 calls.
+Level streaming reduces simultaneous source storage, not mathematical work or guaranteed runtime.
+Persistent regridding fields remain proposed work; this branch retains the existing scalar regridding helper.
+
+### DEV05 thermal-level streaming — 2026-09-05
+
+| Item | Implementation |
+|---|---|
+| Branch | `dev05/thermal-level-streaming`, based on `e755dc236`; no merge |
+| Worktree | `/glade/work/yifanc17/code/CTSM_mksurfdata_dev_thermal_levels` |
+| Reader | Optional `level` in `mkpio_get_rawdata_grid_cached`; retain default scalar behavior |
+| Decomposition | Optional `level` in `mkpio_iodesc_rawdata_grid`; map only `lon,lat` |
+| Contract | Fixed `nlevurb`, matching level count, spatial shape, dimension names, type and in-range level |
+| PIO selection | PIO 2.6.6 `setframe` selects a fixed trailing Fortran dimension with a lower-rank decomposition |
+| Frame lifetime | Restore non-record state after each framed read, including returned read errors |
+| Aggregation | Read into one real8 source vector; apply existing mask/facet formulas in place |
+| Regridding | Reuse the existing scalar Grid-to-Mesh overload, route and destination denominators |
+| Destination | Fill each level and density class in the existing small output array |
+| Cleanup | Free the source decomposition and source/destination vectors before returning to the thermal writer |
+| Unchanged | Scalar/radiative processing, output backend, output writes, scientific formulas and categorical branches |
+
+The thermal helper no longer allocates source arrays proportional to `nlevurb`.
+Its main source vector replaces two ten-level real8 arrays; float32 conversion needs one additional single-level real4 buffer.
+Each scalar ESMF application also allocates its existing single-level source Field.
+PIO decomposition/rearrangement now describes one spatial field, rather than ten levels.
+These bounds exclude the shared Grid, routes, common fields and library overhead; full-scale peak memory remains unmeasured.
+The decomposition spans all levels of one variable, then gets freed before output; different variables can use different types.
+
+| Verification | Result |
+|---|---|
+| Baseline production build | Passed before edits |
+| Test-first check | Baseline rejected the new optional `level` arguments |
+| Production rebuild | Passed with the existing Derecho ESMF 8.8.1 / PIO 2.6.6 stack |
+| Fixed-level reads | Float32/float64, all ten levels in reverse order, PnetCDF and serial NetCDF passed |
+| Input guards | Invalid levels, wrong rank/name/count, spatial mismatch and cached-type mismatch rejected |
+| Reader lifecycle | Cached scalar reads and all-level reads after framed reads passed |
+| Regrid comparison | Streamed and all-level weighted outputs agree within `1e-10` on the small fixture |
+| Output regression | Existing scalar/integer/radiative/thermal backend round trips passed for both backends |
+| Distributed regression | Four-rank PBS launcher prepared; not submitted during implementation |
+| Full 1 km production | Pending; these component tests do not establish end-to-end success |
+
+The regression links production PIO and regridding helpers; it does not invoke the internal `mkurbanpar` aggregator directly.
+It exercises three synthetic weight fields, zero-weight cells, a coarser destination, and reused conservative routes.
+The [thermal log](/glade/derecho/scratch/yifanc17/tmp/dev05_final.wRoB5B/thermal.log) records the final singleton comparison.
+The [output log](/glade/derecho/scratch/yifanc17/tmp/dev05_final.wRoB5B/output.log) records the final backend regression.
+Independent review found no production blocker; corrected an unsupported-type path to reject input before changing frame state.
+
+Run from this worktree's `tools/mksurfdata_esmf/`:
+
+```bash
+source tool_bld/.env_mach_specific.sh
+export TMPDIR=/glade/derecho/scratch/yifanc17/tmp/
+cmake --build tool_bld -j 4
+make -C grid_loading_test -f Makefile.ESMFGridTest test_PIOThermalLevels
+cd grid_loading_test
+qsub test_PIOThermalLevels.sh
+```
+
+The launcher requests four MPI ranks and one PIO task; each submission preserves fixtures in private scratch.
+The new executable is `tool_bld/mksurfdata`; existing production launchers still need deliberate selection of this worktree.
 
 ### DEV06 — PIO output lifecycle and error propagation
 
@@ -231,13 +290,15 @@ Merge requires user approval after the relevant PBS and production checks pass.
 | Scope | Standalone test and its launcher only; production source unchanged |
 | Build/local validation | Rebuilt; singleton round trips passed for both backends |
 | Small PBS retry | `7329961.desched1`; 64 ranks, eight I/O tasks; both backends passed in 7.600 seconds; exit 0 |
-| Global retry | `7329968.desched1`; serial backend, global Grid, 64 ranks, eight I/O tasks; submitted |
+| Global retry | `7329968.desched1`; serial backend, global Grid, 64 ranks, eight I/O tasks; passed in 10m53.396s |
 
 The new launcher preserves the user's PBS email settings and selects this worktree's test executable.
 The existence guard still rejects genuinely pre-existing output; no files need deletion.
 Historical `7324712` and `7329766` logs remain in the output-backend worktree.
 The [64-rank retry log](../tools/mksurfdata_esmf/grid_loading_test/test_PIOOutputCheck64.o7329961) confirms flush and exact readback.
-The global retry requests eight nodes, 200 GB per node and two hours; its outcome remains pending.
+The global retry passed shared-decomposition flushing, CDF5 close/reopen and exact readback with the large synthetic context live.
+Its [log](/glade/work/yifanc17/code/CTSM_mksurfdata_dev_output_check/tools/mksurfdata_esmf/grid_loading_test/test_PIOOutputCheck1km.o7329968) records completion.
+This confirms the output component, not a full real-input surfdata run.
 
 ## History and validation evidence
 
@@ -327,8 +388,8 @@ Existing runtime messages retain their text; this cleanup changes no executable 
 
 | Area | Required next evidence or decision |
 |---|---|
-| Output lifecycle | Write, sync, close and readback while the large urban context remains live |
-| Memory | Bounded thermal hyperslabs and measured resource lifetime |
+| Output lifecycle | Large synthetic context passed; validate full real-input production |
+| Memory | Thermal level streaming implemented; measure distributed/full-resolution peak and runtime |
 | Missing values | Validate active weights/UCPs; prevent NaN contributions from inactive cells |
 | Facet semantics | Reconcile pervious-road weighting with CTSM's road-relative fraction definition |
 | Integer semantics | Define valid `NLEV_IMPROAD` aggregation and corresponding thermal profiles |
