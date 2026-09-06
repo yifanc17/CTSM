@@ -230,7 +230,7 @@ Process RSS sums can double-count shared pages; sampled node totals do not estab
 | Failure handling | Existing output remained unchanged; nonfinite thermal input stopped before regridding |
 | Regressions | Thermal-level comparisons and output-backend round trips passed for both backends |
 | Review correction | Disabled automatic masking in the Python oracle; reproduced and rejected its previous false pass |
-| Global execution | Launcher prepared; not submitted; full-resolution runtime and memory remain unknown |
+| Global execution | PBS `7331629` stopped at nonfinite `WTLUNIT_ROOF`; thermal regridding/output remain untested |
 
 The [final smoke log](/glade/derecho/scratch/yifanc17/tmp/thermal_pipeline_final.T0Znle/smoke.log) records the complete small pipeline and independent oracle.
 Its [memory log](/glade/derecho/scratch/yifanc17/tmp/thermal_pipeline_local.EN4tC5/thermal_memory.log) records stage checkpoints.
@@ -241,7 +241,8 @@ cd /glade/work/yifanc17/code/CTSM_mksurfdata_dev_thermal_pipeline/tools/mksurfda
 qsub test_PIOThermalPipeline_USurf_1km.sh
 ```
 
-The launcher requests eight nodes, eight MPI ranks/node, 200 GB/node and twelve hours on Derecho `main`.
+The original launcher requested eight nodes, eight MPI ranks/node, 200 GB/node and twelve hours on Derecho `main`.
+The user selected `develop` and six hours for job `7331629`.
 Each run preserves `thermal_pipeline.nc`, `thermal_memory.log` and PET logs in a new private scratch directory.
 The output contains thermal diagnostics, not a complete surfdata dataset.
 For an optional four-rank smoke run of this new driver:
@@ -251,6 +252,73 @@ qsub -v THERMAL_TEST_SMALL=1 -q develop \
   -l select=1:ncpus=4:mpiprocs=4:mem=8GB \
   -l walltime=00:15:00 test_PIOThermalPipeline_USurf_1km.sh
 ```
+
+### DEV05 missing-value fixture — 2026-09-05
+
+Extended the existing `thermal_pipeline_fixture.py`; no new worktree, production changes, rebuild or PBS submission.
+Select cases with `THERMAL_FIXTURE_CASE`; omitted selection retains the finite baseline.
+
+| Case | Input distinction | Verified current result | Required behavior after masking repair |
+|---|---|---|---|
+| `finite` | Original finite fields | Exact readback and independent oracle passed | Pass |
+| `inactive_nan` | Nonurban land and ocean contain NaN morphology and all thermal profiles | Reproduced `WTLUNIT_ROOF` failure; exit 1 | Zero inactive outputs; retain active profiles |
+| `active_roof_nan` | Urban cell has NaN roof fraction | Rejected `WTLUNIT_ROOF`; exit 1 | Reject |
+| `active_thermal_nan` | Contributing roof has NaN `TK_ROOF`, level 5 | Rejected level 5; exit 1 | Reject |
+
+The inactive case uses zero-based cell `(lat=1,lon=0)` with `LANDMASK=1` and `PCT_URBAN=0`.
+Its independent output oracle requires zero there across all variables, levels and density classes.
+Negative cases use urban cell `(lat=1,lon=1)`; output verification must never accept these cases.
+The fixture records its case inside the input file for independent output checking.
+The [inactive-case log](/glade/derecho/scratch/yifanc17/tmp/thermal_nan_fixture.uH6GSw/inactive_nan/driver.log) reproduces the real-input failure locally.
+Sibling directories preserve the finite and active-invalid test logs.
+This fixture initially failed for inactive NaNs; the September 6 masking repair below resolves that case.
+
+```bash
+cd /glade/work/yifanc17/code/CTSM_mksurfdata_dev_thermal_pipeline/tools/mksurfdata_esmf/grid_loading_test
+THERMAL_TEST_SMALL=1 THERMAL_FIXTURE_CASE=inactive_nan bash test_PIOThermalPipeline_USurf_1km.sh
+```
+
+Run this singleton command outside PBS; it directly executes the test without `mpibind`.
+The site wrapper can obscure executable failure status; this fixture change does not repair that launcher limitation.
+
+### DEV02 inactive urban/facet masking — 2026-09-06
+
+Implemented in the existing thermal-pipeline worktree; original checkout, other worktrees and user launcher settings remain unchanged.
+Edits retain `[YC DEV02]` responsibility brackets; no production I/O, regridding formulas or batch-size changes.
+
+| Component | Change |
+|---|---|
+| `mkutilsMod:mask_continuous_field` | Zero inactive cells before checking finite values; report nonfinite contributing values |
+| Common fields | Validate land mask; mask percentage outside land; mask morphology where urban percentage is zero |
+| Scalar/radiative inputs | Mask using the existing variable's facet before numerator multiplication |
+| Thermal inputs | Apply identical facet masking to each streamed level |
+| Retained all-level helper | Apply the same masking to both spatial and layered input |
+| Validation failure | Abort production UCP processing before rank-local failure can enter collective PIO cleanup |
+| Standalone pipeline | Call the production masking helper; retain independent expected-output checks |
+
+Common roof/road fractions and canyon ratio must remain finite on urban cells because they define shared weights and outputs.
+Individual UCP values may remain missing where their corresponding facet contributes zero weight.
+The fix checks NaN/Inf; it does not add recognition of finite missing-value sentinels or new physical-range validation.
+Mask expressions require temporary local logical vectors; no new persistent source arrays or multilevel buffers are introduced.
+Categorical branches remain unchanged; these component tests do not establish full-production or categorical runtime success.
+
+| Verification | Result |
+|---|---|
+| Production and three test builds | Passed with the existing Derecho toolchain |
+| `finite` | Exact CDF5 readback and independent oracle passed |
+| `inactive_nan` | Previously failed; now passes with zero inactive outputs |
+| `zero_facet_nan` | Roof, wall and impervious-road zero-facet profiles passed |
+| `active_roof_nan` | Rejected missing roof fraction; nonzero executable exit |
+| `active_thermal_nan` | Rejected missing `TK_ROOF` at level 5; nonzero executable exit |
+| Existing PIO regressions | Thermal-level and output-backend tests passed |
+| Full-scale validation | Not rerun or submitted during this change |
+
+The [fixed inactive-case log](/glade/derecho/scratch/yifanc17/tmp/thermal_mask_fix.rSvB6s/inactive_nan/driver.log) records successful thermal write/readback.
+Review identified and corrected a potential mismatched-collective cleanup path after a rank-local thermal validation failure.
+Sibling case directories preserve the other fixture and regression logs.
+The existing small-run command above now succeeds; no executable rebuild is needed before rerunning it.
+The [launcher verification log](/glade/derecho/scratch/yifanc17/tmp/mask_launcher.ndGrDR.log) confirms that exact command passes after rebuilding.
+The rebuilt production executable is `tools/mksurfdata_esmf/tool_bld/mksurfdata` inside this worktree only.
 
 ### DEV06 — PIO output lifecycle and error propagation
 
@@ -444,7 +512,7 @@ Existing runtime messages retain their text; this cleanup changes no executable 
 |---|---|
 | Output lifecycle | Large synthetic context passed; validate full real-input production |
 | Memory | Thermal level streaming implemented; measure distributed/full-resolution peak and runtime |
-| Missing values | Validate active weights/UCPs; prevent NaN contributions from inactive cells |
+| Missing values | Inactive NaN masking implemented; validate full-scale data and finite missing-value sentinels |
 | Facet semantics | Reconcile pervious-road weighting with CTSM's road-relative fraction definition |
 | Integer semantics | Define valid `NLEV_IMPROAD` aggregation and corresponding thermal profiles |
 | Coordinate contract | Validate source coordinate ordering, not only dimension sizes |

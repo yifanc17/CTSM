@@ -42,6 +42,8 @@ Both output files retain CDF5 format; categorical output keeps its existing back
 The tool derives `WIND_HGT_CANYON = 0.5 * HT_ROOF` after aggregation.
 Users do not need to provide that variable for the current workflow.
 Dataset preparation must supply valid values wherever their associated urban facets contribute.
+The thermal-pipeline branch zeros inactive urban and zero-facet contributions before aggregation.
+It requires finite common morphology on urban cells and finite UCP values on contributing facets.
 
 ### Geometry and output interpretation
 

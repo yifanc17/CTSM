@@ -5,6 +5,9 @@ module mkutilsMod
   use ESMF
   use shr_kind_mod, only : r8 => shr_kind_r8, r4 => shr_kind_r4
   use shr_sys_mod , only : shr_sys_abort
+  ! [YC DEV02 BEGIN] Validate contributing continuous urban inputs
+  use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
+  ! [YC DEV02 END]
 
   implicit none
   private
@@ -15,6 +18,9 @@ module mkutilsMod
   public :: slightly_above
   public :: get_filename  !Returns filename given full pathname
   public :: chkerr
+  ! [YC DEV02 BEGIN] Mask before multiplying potentially missing input
+  public :: mask_continuous_field
+  ! [YC DEV02 END]
 
   character(len=*) , parameter :: u_FILE_u = &
        __FILE__
@@ -22,6 +28,33 @@ module mkutilsMod
 !===============================================================
 contains
 !===============================================================
+
+  ! [YC DEV02 BEGIN] Zero inactive cells; reject missing contributing values
+  subroutine mask_continuous_field(data, name, rc, active)
+    real(r8), intent(inout) :: data(:)
+    character(*), intent(in) :: name
+    integer, intent(out) :: rc
+    logical, optional, intent(in) :: active(:)
+    integer :: n
+
+    rc = ESMF_SUCCESS
+    if (present(active)) then
+       if (size(active) /= size(data)) then
+          call ESMF_LogWrite('Mask size mismatch: '//trim(name), ESMF_LOGMSG_ERROR)
+          rc = ESMF_FAILURE
+          return
+       end if
+       where (.not. active) data = 0._r8
+    end if
+    do n = 1, size(data)
+       if (ieee_is_finite(data(n))) cycle
+       write(6,*) 'Nonfinite contributing input: ', trim(name), ' local cell ', n
+       call ESMF_LogWrite('Nonfinite contributing input: '//trim(name), ESMF_LOGMSG_ERROR)
+       rc = ESMF_FAILURE
+       return
+    end do
+  end subroutine mask_continuous_field
+  ! [YC DEV02 END]
 
   subroutine normalize_classes_by_gcell(classes_pct_tot, sums, classes_pct_gcell)
     !

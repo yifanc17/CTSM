@@ -9,6 +9,7 @@ program test_PIOThermalPipeline
        mkpio_wopen, mkpio_iodesc_rawdata_grid, mkpio_get_rawdata_grid_cached, mkpio_iodesc_output
   use mkesmfMod, only : create_routehandle_grid_to_mesh_r8, regrid_rawdata
   use mkvarctl, only : mpicom, root_task, ndiag, outnc_1d
+  use mkutilsMod, only : mask_continuous_field
   implicit none
   include 'mpif.h'
   integer, parameter :: nlev=10, nclass=3, nvars=6
@@ -167,8 +168,16 @@ program test_PIOThermalPipeline
         call mkpio_get_rawdata_grid_cached(input_file, trim(names(v)), input_desc, datatype, spatial_dims, &
              numerator, rc, level=k)
         call check(rc, 'read '//trim(stage))
-        where (landmask <= 0._r8) numerator = 0._r8
-        call require(all(ieee_is_finite(numerator)), 'nonfinite thermal input after production land masking: '//trim(stage))
+        select case(facet)
+        case(1)
+           call mask_continuous_field(numerator, trim(stage), rc, pct > 0._r8 .and. roof > 0._r8)
+        case(2)
+           call mask_continuous_field(numerator, trim(stage), rc, pct > 0._r8 .and. wall > 0._r8)
+        case(3)
+           call mask_continuous_field(numerator, trim(stage), rc, &
+                pct > 0._r8 .and. roof < 1._r8 .and. road < 1._r8)
+        end select
+        call check(rc, 'mask thermal input: '//trim(stage))
         call require(all(numerator >= 0._r8), 'negative thermal input: '//trim(stage))
         local_max = maxval(numerator)
         call MPI_Allreduce(local_max, source_max, 1, MPI_DOUBLE_PRECISION, MPI_MAX, mpicom, rc)
@@ -245,10 +254,15 @@ contains
     real(r8), intent(out) :: values(:)
     call mkpio_get_rawdata_grid_cached(input_file, name, input_desc, datatype, spatial_dims, values, rc)
     call check(rc, 'read common '//name)
-    if (name /= 'LANDMASK') then
-       where (landmask <= 0._r8) values = 0._r8
-       call require(all(ieee_is_finite(values)), 'nonfinite common field after production masking: '//name)
-    end if
+    select case(name)
+    case('LANDMASK')
+       call mask_continuous_field(values, name, rc)
+    case('PCT_URBAN')
+       call mask_continuous_field(values, name, rc, landmask > 0._r8)
+    case default
+       call mask_continuous_field(values, name, rc, pct > 0._r8)
+    end select
+    call check(rc, 'mask common '//name)
     call checkpoint('read common '//name)
   end subroutine read_common
 

@@ -17,6 +17,9 @@ module mkurbanparMod
   use mkesmfMod        , only : create_routehandle_grid_to_mesh_r8
   ! [YC DEV03 END]
   use mkutilsMod       , only : chkerr
+  ! [YC DEV02 BEGIN] Shared inactive-cell masking
+  use mkutilsMod       , only : mask_continuous_field
+  ! [YC DEV02 END]
   use mkvarctl         , only : root_task, ndiag, ispval, outnc_double
   use mkutilsMod       , only : normalize_classes_by_gcell
   use mkdiagnosticsMod , only : output_diagnostics_index, output_diagnostics_continuous
@@ -826,12 +829,18 @@ contains
 			  pio_vartype_grid_2d, pio_dimlens_grid_2d, pct_urban_i, rc)
 		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 
-		 where (landmask_i <= 0._r8)
-			 wtlunit_roof_i = 0._r8
-			 wtroad_perv_i = 0._r8
-			 canyon_hwr_i = 0._r8
-			 pct_urban_i = 0._r8
-		 end where
+		 ! [YC DEV02 BEGIN] Remove nonurban NaNs before constructing facet weights
+		 call mask_continuous_field(landmask_i, 'LANDMASK', rc)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call mask_continuous_field(pct_urban_i, 'PCT_URBAN', rc, landmask_i > 0._r8)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call mask_continuous_field(wtlunit_roof_i, 'WTLUNIT_ROOF', rc, pct_urban_i > 0._r8)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call mask_continuous_field(wtroad_perv_i, 'WTROAD_PERV', rc, pct_urban_i > 0._r8)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 call mask_continuous_field(canyon_hwr_i, 'CANYON_HWR', rc, pct_urban_i > 0._r8)
+		 if (ChkErr(rc,__LINE__,u_FILE_u)) return
+		 ! [YC DEV02 END]
 		 lambda_w_i = 2._r8 * canyon_hwr_i * (1._r8 - wtlunit_roof_i)
 
 		 call create_routehandle_grid_to_mesh_r8(grid_i=grid_i, mesh_o=mesh_o, &
@@ -1403,7 +1412,8 @@ contains
 						  param2d_i, rc)
 					 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 				 end select
-				 where (landmask_i <= 0._r8) param2d_i = 0._r8
+				 call mask_ucp_input(param2d_i, trim(var_src(i)), rc)
+				 if (ChkErr(rc,__LINE__,u_FILE_u)) return
 
 				 select case (ucp_facet(trim(var_src(i))))
 				 case ('FRAC')
@@ -1465,6 +1475,30 @@ contains
 	 end function ucp_facet
 	 ! [YC DEV02 END]
 
+	 ! [YC DEV02 BEGIN] Exclude absent facets before numerator multiplication
+	 subroutine mask_ucp_input(data, var_src, rc)
+		 real(r8), intent(inout) :: data(:)
+		 character(*), intent(in) :: var_src
+		 integer, intent(out) :: rc
+
+		 select case (ucp_facet(var_src))
+		 case ('FRAC')
+			 call mask_continuous_field(data, var_src, rc, pct_urban_i > 0._r8)
+		 case ('ROOF')
+			 call mask_continuous_field(data, var_src, rc, pct_urban_i > 0._r8 .and. wtlunit_roof_i > 0._r8)
+		 case ('IMPROAD')
+			 call mask_continuous_field(data, var_src, rc, pct_urban_i > 0._r8 .and. &
+				 wtlunit_roof_i < 1._r8 .and. wtroad_perv_i < 1._r8)
+		 case ('PERROAD')
+			 call mask_continuous_field(data, var_src, rc, pct_urban_i > 0._r8 .and. wtroad_perv_i > 0._r8)
+		 case ('WALL')
+			 call mask_continuous_field(data, var_src, rc, pct_urban_i > 0._r8 .and. lambda_w_i > 0._r8)
+		 end select
+		 ! Abort before rank-local failure can enter collective PIO cleanup.
+		 if (rc /= ESMF_SUCCESS) call shr_sys_abort('Invalid contributing continuous UCP: '//trim(var_src))
+	 end subroutine mask_ucp_input
+	 ! [YC DEV02 END]
+
 	 ! [YC DEV04 BEGIN] Select a cached facet denominator
 	 subroutine point_to_continuous_ucp_denominator(var_src, weight_o)
 		 character(len=*), intent(in) :: var_src
@@ -1524,7 +1558,8 @@ contains
 			 call mkpio_get_rawdata_grid_cached(pioid_i, trim(var_src), level_iodesc, &
 				 level_vartype, level_dimlens, numer_i, rc, level=k)
 			 if (ChkErr(rc,__LINE__,u_FILE_u)) exit
-			 where (landmask_i <= 0._r8) numer_i = 0._r8
+			 call mask_ucp_input(numer_i, var_src, rc)
+			 if (ChkErr(rc,__LINE__,u_FILE_u)) exit
 
 			 select case (ucp_facet(trim(var_src)))
 			 case ('FRAC')
@@ -1629,7 +1664,8 @@ contains
         call mkpio_get_rawdata(pioid_i, trim(var_src), grid_i, param2d_i, rc=rc)
         if (ChkErr(rc,__LINE__,u_FILE_u)) return
       end if
-      where (landmask_i <= 0._r8) param2d_i = 0._r8
+      call mask_ucp_input(param2d_i, var_src, rc)
+      if (ChkErr(rc,__LINE__,u_FILE_u)) return
     else
       nlev = nlevurb
       allocate(param_lev_i(nlev, ns_i), stat=ier)
@@ -1637,7 +1673,8 @@ contains
       call mkpio_get_rawdata(pioid_i, trim(var_src), grid_i, param_lev_i, rc=rc)
       if (ChkErr(rc,__LINE__,u_FILE_u)) return
       do k = 1,nlev
-        where (landmask_i <= 0._r8) param_lev_i(k,:) = 0._r8
+        call mask_ucp_input(param_lev_i(k,:), var_src, rc)
+        if (ChkErr(rc,__LINE__,u_FILE_u)) return
       end do
     end if
 
